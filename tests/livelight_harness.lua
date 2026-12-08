@@ -64,6 +64,7 @@ local stubs = {
     ["ui/widget/menu"] = MenuStub,
     ["ui/gesturerange"] = { new = function(_, o) return o end },
     ["gettext"] = function(s) return s end,
+    ["ui/event"] = { new = function(_, name, arg) return { name = name, arg = arg } end },
     ["ffi/blitbuffer"] = { COLOR_WHITE = 1 },
     ["ffi/util"] = { template = function(str, ...)
         local params = { ... }
@@ -77,7 +78,7 @@ local stubs = {
         hasNaturalLight = function() return has_warmth end,
         getPowerDevice = function() return powerd end,
     },
-    ["ui/font"] = { getFace = function() return {} end },
+    ["ui/font"] = { getFace = function(_, name, size) return { name = name, size = size } end },
     ["ui/geometry"] = { new = function(_, o) return o end },
     ["ui/size"] = { border = { window = 2 }, radius = { window = 7 }, padding = { large = 10 }, span = { horizontal_default = 10 } },
     ["ui/widget/horizontalgroup"] = widgetClass(),
@@ -91,6 +92,7 @@ local stubs = {
     ["ui/widget/verticalspan"] = widgetClass(),
     ["ui/uimanager"] = {
         scheduleIn = function(_, delay, fn) tasks[#tasks + 1] = { at = now + delay, fn = fn } end,
+        nextTick = function(_, fn) tasks[#tasks + 1] = { at = now, fn = fn } end,
         unschedule = function(_, fn) for i = #tasks, 1, -1 do if tasks[i].fn == fn then table.remove(tasks, i) end end end,
         show = function(_, w) shown[#shown + 1] = w; w.visible = true; if w.onShow then w:onShow() end end,
         close = function(_, w) w.visible = false; if w.onCloseWidget then w:onCloseWidget() end end,
@@ -126,15 +128,32 @@ local L = dofile(PLUGIN .. "/main.lua")
 
 -- The plugin's zones, as registered on a fake reader.
 local zones, zone_order = {}, {}
-local function newPlugin(document)
+-- A book KOReader lays out itself: font size changes arrive as events.
+local font_events = {}
+local function rollingBook(size)
+    local ui = {
+        document = {},
+        rolling = {},
+        font = { font_face = "Noto Serif", configurable = { font_size = size } },
+    }
+    function ui:handleEvent(ev)
+        font_events[#font_events + 1] = ev.name .. " " .. tostring(ev.arg)
+        if ev.name == "SetFontSize" then self.font.configurable.font_size = ev.arg end
+        return true
+    end
+    return ui
+end
+local function newPlugin(document, ui)
     zones, zone_order = {}, {}
-    return L:new{ ui = {
-        document = document,
+    ui = ui or {}
+    ui.document = ui.document or document
+    return L:new{ ui = setmetatable({
+        document = ui.document,
         menu = { registerToMainMenu = function() end },
         registerTouchZones = function(_, list)
             for _, z in ipairs(list) do zones[z.ges] = z; zone_order[#zone_order + 1] = z.id end
         end,
-    } }
+    }, { __index = ui }) }
 end
 
 -- A finger. down() then to() any number of times then lift() or flick().
@@ -435,21 +454,25 @@ do
     plugin:addToMainMenu(items)
     local sub = items.livelight.sub_item_table
     check("menu entry is named LiveLight", items.livelight.text == "LiveLight")
-    check("under Taps and gestures with four items", items.livelight.sorting_hint == "taps_and_gestures" and #sub == 4)
+    check("under Taps and gestures with five items", items.livelight.sorting_hint == "taps_and_gestures" and #sub == 5)
     check("both on by default", sub[1].checked_func() and sub[2].checked_func())
     check("edges show their choice: brightness left, warmth right", sub[3].text_func() == "Left edge: Brightness" and sub[4].text_func() == "Right edge: Warmth", sub[3].text_func())
     local right = sub[4].sub_item_table
-    check("each edge offers brightness, warmth or off, as radio buttons", #right == 3 and right[1].text == "Brightness" and right[2].text == "Warmth" and right[3].text == "Off" and right[3].radio)
-    check("only the current choice is marked", right[2].checked_func() and not right[1].checked_func() and not right[3].checked_func())
+    check("each edge offers brightness, warmth, font size or off, as radio buttons", #right == 4 and right[1].text == "Brightness" and right[2].text == "Warmth" and right[3].text == "Font size" and right[4].text == "Off" and right[4].radio)
+    check("only the current choice is marked", right[2].checked_func() and not right[1].checked_func() and not right[3].checked_func() and not right[4].checked_func())
+    right[4].callback()
+    check("picking Off is saved and shown on the edge's line", settings.livelight.right_edge == "off" and sub[4].text_func() == "Right edge: Off" and right[4].checked_func())
+    check("the choice list stays open to show the new mark", right[4].keep_menu_open == true)
     right[3].callback()
-    check("picking Off is saved and shown on the edge's line", settings.livelight.right_edge == "off" and sub[4].text_func() == "Right edge: Off" and right[3].checked_func())
-    check("the choice list stays open to show the new mark", right[3].keep_menu_open == true)
+    check("picking Font size is saved and shown", settings.livelight.right_edge == "font_size" and sub[4].text_func() == "Right edge: Font size")
     right[2].callback()
     check("every label is short enough for the menu", #sub[1].text <= 26 and #sub[2].text <= 26 and #sub[3].text_func() <= 26 and #"Right edge: Brightness" <= 26)
     check("edge lines usable while the plugin is on", sub[3].enabled_func() == true and sub[4].enabled_func() == true)
     sub[2].callback(); check("box toggle saved", settings.livelight.show_level == false); sub[2].callback()
     sub[1].callback(); check("main toggle saved; box toggle grayed out with it", settings.livelight.enabled == false and sub[2].enabled_func() == false)
     sub[1].callback(); check("and back on", settings.livelight.enabled == true and sub[2].enabled_func() == true)
+    check("font size preview on by default, after the edges", sub[5].text == "Show font size preview" and sub[5].checked_func())
+    sub[5].callback(); check("preview toggle saved", settings.livelight.show_font_preview == false); sub[5].callback()
 end
 
 do
@@ -495,8 +518,8 @@ do
     local items = {}
     plugin:addToMainMenu(items)
     local sub = items.livelight.sub_item_table
-    check("warmth is not offered", #sub[4].sub_item_table == 2 and sub[4].sub_item_table[2].text == "Off")
-    check("and the right edge, set to warmth by default, says Off", sub[4].text_func() == "Right edge: Off" and sub[4].sub_item_table[2].checked_func())
+    check("warmth is not offered", #sub[4].sub_item_table == 3 and sub[4].sub_item_table[3].text == "Off")
+    check("and the right edge, set to warmth by default, says Off", sub[4].text_func() == "Right edge: Off" and sub[4].sub_item_table[3].checked_func())
     sub[4].sub_item_table[1].callback()
     down(RIGHT, 1000)
     check("choosing brightness there makes the right edge work", slide(RIGHT, 700) == true and powerd.fl_intensity > 40)
@@ -640,6 +663,105 @@ do
     check("pans go to the list", #light_log == 0 and menu_log[1] == "pan")
     finger.y = 1300; list:flick()
     check("swipes too", menu_log[#menu_log] == "closed")
+end
+
+do
+    fresh("font size edge in a book: preview follows the finger, size applied on lift")
+    settings.livelight = { right_edge = "font_size" }
+    local book = rollingBook(22)
+    font_events = {}
+    plugin = newPlugin(nil, book)
+    local STEP = FULL / 30
+    down(RIGHT, 1000)
+    slide(RIGHT, 1000 - PAN_THRESHOLD - 1)
+    check("box shows the current size", boxText() == "Font size 22", boxText())
+    local b = shown[#shown]
+    check("with a sample at that size, in the book's font slot", b.sample ~= nil and b.sample.face.size == 22, b.sample and b.sample.face.size)
+    check("sample slot sized for the largest size the slide can reach", b.sample_max == 72, b.sample_max)
+    slide(RIGHT, 1000 - PAN_THRESHOLD - 1 - STEP * 4)
+    advance(0.2)
+    check("four steps up shows 26", boxText() == "Font size 26", boxText())
+    check("and the sample grows with it", shown[#shown].sample.face.size == 26, shown[#shown].sample.face.size)
+    check("the book is not laid out again while sliding", #font_events == 0, table.concat(font_events, ","))
+    check("the light is untouched", #light_log == 0, log())
+    check("lift kept", lift() == true)
+    check("the box goes at once on lift", not boxVisible())
+    advance(0)
+    check("then the book is set to 26, once", table.concat(font_events, ",") == "SetFontSize 26", table.concat(font_events, ","))
+    check("no frontlight resume state recorded for a font change", #light_log == 0, log())
+end
+do
+    fresh("font size: down, the floor, and a slide that ends where it began")
+    settings.livelight = { left_edge = "font_size" }
+    local book = rollingBook(14)
+    font_events = {}
+    plugin = newPlugin(nil, book)
+    down(LEFT, 400); slide(LEFT, 1300); lift(); advance(0)
+    check("stops at 12", table.concat(font_events, ",") == "SetFontSize 12", table.concat(font_events, ","))
+    font_events = {}
+    down(LEFT, 800); slide(LEFT, 600); slide(LEFT, 800 - PAN_THRESHOLD - 1); lift(); advance(0)
+    check("back to the start: nothing is laid out again", #font_events == 0, table.concat(font_events, ","))
+end
+do
+    fresh("font size keeps a half size and moves in whole steps from it")
+    settings.livelight = { left_edge = "font_size" }
+    local book = rollingBook(22.5)
+    font_events = {}
+    plugin = newPlugin(nil, book)
+    down(LEFT, 1000); slide(LEFT, 1000 - PAN_THRESHOLD - 1)
+    check("no jump when the slide is recognized", boxText() == "Font size 22.5", boxText())
+    slide(LEFT, 1000 - PAN_THRESHOLD - 1 - FULL / 30 * 2); lift(); advance(0)
+    check("two steps up is 24.5", table.concat(font_events, ",") == "SetFontSize 24.5", table.concat(font_events, ","))
+end
+do
+    fresh("font size preview turned off")
+    settings.livelight = { left_edge = "font_size", show_font_preview = false }
+    local book = rollingBook(20)
+    font_events = {}
+    plugin = newPlugin(nil, book)
+    down(LEFT, 1000); slide(LEFT, 700)
+    check("no box", #shown == 0)
+    lift(); advance(0)
+    check("the size still changes", #font_events == 1 and book.font.configurable.font_size > 20, table.concat(font_events, ","))
+end
+do
+    fresh("font size quick flick")
+    settings.livelight = { left_edge = "font_size" }
+    local book = rollingBook(20)
+    font_events = {}
+    plugin = newPlugin(nil, book)
+    down(LEFT, 1000); finger.y = 1000 - FULL / 30 * 3
+    check("flick kept", flick() == true)
+    advance(0)
+    check("applied: 23", table.concat(font_events, ",") == "SetFontSize 23", table.concat(font_events, ","))
+end
+do
+    fresh("font size edge where there is no font size")
+    settings.livelight = { left_edge = "font_size" }
+    plugin = newPlugin() -- file browser
+    down(LEFT, 1000)
+    check("file browser: passed on to the gesture manager", slide(LEFT, 700) == false and lift() == false and #shown == 0)
+    plugin = newPlugin({}) -- a PDF: a document, but no reflowable text
+    down(LEFT, 1000)
+    check("fixed-page document: passed on", slide(LEFT, 700) == false and lift() == false and #shown == 0)
+    plugin = newPlugin()
+    local list = newList(W)
+    menu_log = {}
+    down(LEFT, 1000); list:slide(LEFT, 700)
+    check("full-screen list: left to the list", menu_log[1] == "pan" and #shown == 0)
+    list:lift()
+end
+do
+    fresh("brightness on one edge, font size on the other, in the same book")
+    settings.livelight = { left_edge = "brightness", right_edge = "font_size" }
+    local book = rollingBook(20)
+    font_events = {}
+    plugin = newPlugin(nil, book)
+    down(LEFT, 1000); slide(LEFT, 1000 - PAN_THRESHOLD - 1); slide(LEFT, 1000 - PAN_THRESHOLD - 1 - FULL * 0.1); lift()
+    check("brightness still live", powerd.fl_intensity == 50 and #font_events == 0, log())
+    down(RIGHT, 1000); slide(RIGHT, 1000 - PAN_THRESHOLD - 1)
+    check("the brightness box is replaced by the font size one", boxText() == "Font size 20", boxText())
+    lift()
 end
 
 print(failures == 0 and "\nALL PASSED" or ("\n" .. failures .. " FAILED"))

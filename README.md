@@ -4,7 +4,8 @@ A KOReader plugin that makes the brightness and warmth edge swipes behave the wa
 
 - Slide up or down the **left edge** of the screen for brightness.
 - Slide up or down the **right edge** for warmth.
-- Prefer them the other way round, or want one edge left for something else? Each edge can be set to brightness, warmth or off.
+- Prefer them the other way round, or want one edge left for something else? Each edge can be set to brightness, warmth, font size or off.
+- Set an edge to **font size** and slide to make a book's text bigger or smaller. A preview box shows the size and a sample of the book's font at that size, changing with every step; the book takes the new size when you lift your finger.
 - A small box shows the level as you go.
 
 | Brightness | Warmth |
@@ -58,7 +59,14 @@ Top menu → gear icon → Taps and gestures → LiveLight:
 
 - **Enable LiveLight**: the main on/off switch.
 - **Show level while sliding**: show or hide the box with the number.
-- **Left edge** and **Right edge**: what each edge does. Choose **Brightness**, **Warmth** or **Off**. An edge set to Off goes back to whatever you've set for it in KOReader's own gesture settings.
+- **Left edge** and **Right edge**: what each edge does. Choose **Brightness**, **Warmth**, **Font size** or **Off**. An edge set to Off goes back to whatever you've set for it in KOReader's own gesture settings.
+- **Show font size preview**: show or hide the box with the font size and a sample of the book's font while sliding on a Font size edge.
+
+### Font size
+
+- Works in books KOReader lays out itself (EPUB, FB2, HTML, TXT and the like). PDFs, comics and other fixed-page documents have no font size, so there, and in the file browser, a Font size edge acts as Off.
+- Each step is one font size; about 70% of the screen height covers 30 sizes. Sizes go from 12 to 72 (a book already outside that keeps its size as the end of the range).
+- Laying a book out again takes a moment, so the size is applied once, when you lift your finger, not at every step. The preview box shows what you will get while you slide.
 
 ![Settings](images/settings.jpg)
 

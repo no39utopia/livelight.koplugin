@@ -18,6 +18,12 @@ swallows every pan before any touch zone sees it (and does nothing with it,
 unless it came from a mouse wheel). So the plugin also wraps Menu's three
 gesture handlers, and offers each pan to the same code first.
 
+An edge can also be set to change the font size of the book being read. A
+book has to be laid out again for every size, which is far too slow to do on
+every step, so while the finger moves only the box changes: it shows the size
+and, if wanted, a sample of the book's own font at that size. The new size is
+applied once, when the finger lifts.
+
 While sliding, a small box shows the level. The box and its number are drawn
 in the screen's fast black-and-white mode, so they are there at once and keep
 up with the finger; the number is redrawn a few times a second at most. The
@@ -27,6 +33,7 @@ word beside the number is added a moment later in the normal, smooth mode.
 local Blitbuffer = require("ffi/blitbuffer")
 local CenterContainer = require("ui/widget/container/centercontainer")
 local Device = require("device")
+local Event = require("ui/event")
 local Font = require("ui/font")
 local FrameContainer = require("ui/widget/container/framecontainer")
 local Geom = require("ui/geometry")
@@ -68,12 +75,21 @@ local HIDE_AFTER = 1
 -- A slide whose lift is never reported (a second finger joined, or the screen
 -- underneath changed) is wound up after this long without news of it.
 local GIVE_UP_AFTER = 5
+-- Font sizes a slide can reach, in KOReader's own units (the ones its font size
+-- setting shows). A size already outside them is kept as an end of the range.
+local FONT_MIN, FONT_MAX = 12, 72
+-- How many font sizes the full finger travel covers: fewer than the range
+-- holds, so that each size is a comfortable distance apart.
+local FONT_TRAVEL_STEPS = 30
+-- What the font size preview shows, in the book's font.
+local SAMPLE_TEXT = "Aa"
 
 local function settings()
     local stored = G_reader_settings:readSetting(SETTINGS_KEY)
     if type(stored) ~= "table" then stored = {} end
     if stored.enabled == nil then stored.enabled = true end
     if stored.show_level == nil then stored.show_level = true end
+    if stored.show_font_preview == nil then stored.show_font_preview = true end
     -- What each edge does: "brightness", "warmth" or "off". Before these
     -- existed there was only a swap_sides switch, which they start out from.
     if stored.left_edge == nil then
@@ -91,9 +107,21 @@ local function saveSetting(key, value)
     G_reader_settings:saveSetting(SETTINGS_KEY, stored)
 end
 
--- ── The two things a slide can change ───────────────────────────────────────
+-- ── The things a slide can change ───────────────────────────────────────────
+-- Each control works on a target it picks for itself: the light for the two
+-- light controls, the open book for the font size. Controls with a "set" are
+-- changed on every step of a slide; those with only an "apply" are changed
+-- once, when it ends.
+
+local function powerDevice() return Device:getPowerDevice() end
+
+local function lightDone(powerd)
+    -- As KOReader's own gesture does, so waking from sleep restores this state.
+    powerd:updateResumeFrontlightState()
+end
 
 local brightness = {
+    target = powerDevice,
     range = function(powerd) return powerd.fl_min, powerd.fl_max end,
     get = function(powerd) return powerd:frontlightIntensity() end,
     set = function(powerd, level)
@@ -108,19 +136,83 @@ local brightness = {
     -- The device's own level, as KOReader itself shows it: 0 to 100 on a
     -- Kobo, 0 to 24 on a Kindle.
     value = function(powerd, level) return tostring(level) end,
+    show_key = "show_level",
+    done = lightDone,
 }
 
 -- Warmth is handled in the device's own steps (0 to 10 on a Clara BW), as
 -- KOReader's gesture and light dialog do, so that every step is a real change.
 local warmth = {
+    target = powerDevice,
     range = function(powerd) return powerd.fl_warmth_min, powerd.fl_warmth_max end,
     get = function(powerd) return powerd:toNativeWarmth(powerd:frontlightWarmth()) end,
     set = function(powerd, level) powerd:setWarmth(powerd:fromNativeWarmth(level)) end,
     name = _("Warmth"),
     value = function(powerd, level) return tostring(level) end,
+    show_key = "show_level",
+    done = lightDone,
 }
 
-local function controlAt(pos)
+-- The font size of a book that KOReader lays out itself (EPUB, FB2, HTML and
+-- the like); PDFs and other fixed pages have none, and nor does the file
+-- browser, so there the edge is left to the gesture manager.
+local function fontSizeOf(ui)
+    return ui.font.configurable.font_size
+end
+
+local function formatFontSize(size)
+    if size == math.floor(size) then return string.format("%d", size) end
+    return string.format("%.1f", size)
+end
+
+-- The face the book's text is set in, at a given size, for the preview. Falls
+-- back to KOReader's own content font if the book's cannot be found.
+local function bookFace(ui)
+    local filename, faceindex
+    pcall(function()
+        local cre = require("document/credocument"):engineInit()
+        local name = ui.font.font_face
+        filename, faceindex = cre.getFontFaceFilenameAndFaceIndex(name)
+        if not filename then
+            -- Some fonts only come in italic (script fonts, for one).
+            filename, faceindex = cre.getFontFaceFilenameAndFaceIndex(name, nil, true)
+        end
+    end)
+    return function(size)
+        local face = filename and Font:getFace(filename, size, faceindex)
+        return face or Font:getFace("cfont", size)
+    end
+end
+
+local font_size = {
+    target = function(ui) return ui end,
+    range = function(ui)
+        local size = fontSizeOf(ui)
+        return math.min(FONT_MIN, size), math.max(FONT_MAX, size)
+    end,
+    travel_steps = FONT_TRAVEL_STEPS,
+    get = fontSizeOf,
+    name = _("Font size"),
+    value = function(ui, size) return formatFontSize(size) end,
+    widest = function() return "888.8" end,
+    show_key = "show_font_preview",
+    sample = bookFace,
+    -- The level box goes as soon as the finger lifts, so that it is gone
+    -- before the page is laid out again, and does not sit over KOReader's own
+    -- note of the new size.
+    hide_on_finish = true,
+    done = function(ui, size, start)
+        if size == start then return end
+        -- On the next turn, so the box is cleared from the screen first.
+        UIManager:nextTick(function()
+            ui:handleEvent(Event:new("SetFontSize", size))
+        end)
+    end,
+}
+
+-- What a touch starting at pos controls, if anything. ui is the reader the
+-- touch reached, or nil outside one (the file browser, a full-screen list).
+local function controlAt(pos, ui)
     local width = Screen:getWidth()
     local on_left = pos.x < width * EDGE
     if not on_left and pos.x < width * (1 - EDGE) then return end
@@ -131,6 +223,8 @@ local function controlAt(pos)
         return brightness
     elseif choice == "warmth" and Device:hasNaturalLight() then
         return warmth
+    elseif choice == "font_size" and ui and ui.document and ui.rolling and ui.font then
+        return font_size
     end
 end
 
@@ -142,6 +236,11 @@ local LevelBox = WidgetContainer:extend{
     name = "",
     value = "",
     widest_value = "",
+    -- For the font size: a function giving the book's face at a size, the
+    -- size to show it at now, and the largest it will be shown at.
+    sample_face = nil,
+    level = nil,
+    sample_max = nil,
     toast = true,
 }
 
@@ -162,17 +261,36 @@ function LevelBox:init()
     self.word_slot = slotFor(self.name, self.word)
     self.number = TextWidget:new{ text = self.value, face = face }
     self.number_slot = slotFor(self.widest_value, self.number)
+    local content = HorizontalGroup:new{
+        self.word_slot,
+        HorizontalSpan:new{ width = Size.span.horizontal_default },
+        self.number_slot,
+    }
+    if self.sample_face then
+        -- A sample of the text at the size being chosen, in a slot as big as
+        -- the largest size will need, so the box never changes size.
+        local largest = TextWidget:new{ text = SAMPLE_TEXT, face = self.sample_face(self.sample_max) }
+        local size = largest:getSize()
+        largest:free()
+        self.sample = TextWidget:new{ text = SAMPLE_TEXT, face = self.sample_face(self.level) }
+        self.sample_slot = CenterContainer:new{
+            dimen = Geom:new{ w = size.w, h = size.h },
+            self.sample,
+        }
+        content = VerticalGroup:new{
+            align = "center",
+            content,
+            VerticalSpan:new{ width = Size.padding.large },
+            self.sample_slot,
+        }
+    end
     self.frame = FrameContainer:new{
         background = Blitbuffer.COLOR_WHITE,
         bordersize = Size.border.window,
         radius = Size.radius.window,
         margin = 0,
         padding = Size.padding.large,
-        HorizontalGroup:new{
-            self.word_slot,
-            HorizontalSpan:new{ width = Size.span.horizontal_default },
-            self.number_slot,
-        },
+        content,
     }
     self[1] = VerticalGroup:new{
         VerticalSpan:new{ width = math.floor(Screen:getHeight() / 8) },
@@ -186,8 +304,17 @@ end
 
 -- The fast mode is black and white only, with no gray to smooth the edges of
 -- text, which is why the number looks rough. It is the price of keeping up.
-function LevelBox:redrawNumber(value)
+function LevelBox:redrawNumber(value, level)
     self.number:setText(value)
+    if self.sample and level ~= self.level then
+        self.level = level
+        self.sample:free()
+        self.sample = TextWidget:new{ text = SAMPLE_TEXT, face = self.sample_face(level) }
+        self.sample_slot[1] = self.sample
+        -- The sample and the number together: everything below the word.
+        UIManager:setDirty(self, function() return "fast", self.frame.dimen end)
+        return
+    end
     UIManager:setDirty(self, function() return "fast", self.number_slot.dimen end)
 end
 
@@ -208,16 +335,19 @@ end
 
 function LevelBox:onCloseWidget()
     UIManager:unschedule(self.add_word)
+    if self.sample then self.sample:free() end
     UIManager:setDirty(nil, function() return "ui", self.frame.dimen end)
 end
 
 -- ── Slide state ─────────────────────────────────────────────────────────────
 -- Shared by the file browser's and the reader's instance of the plugin.
 
-local slide = nil         -- { key, control, min, max, start, anchor_y, level }
+local slide = nil         -- { key, control, target, min, max, start, anchor_y, level }
 local passed_on = nil     -- key of a touch that was looked at and left to others
 local box = nil
-local box_name, box_value, box_widest = nil, nil, nil
+-- What the box should show: { show_key, name, value, widest, level,
+-- sample_face, sample_max }. Kept after a slide ends, until the box is drawn.
+local box_spec = nil
 local draw_held = false   -- a redraw happened less than DRAW_INTERVAL ago
 local draw_wanted = false -- the level changed while redraws were held
 
@@ -231,19 +361,22 @@ local function hideBox()
 end
 
 local function drawBox()
-    if not (settings().show_level and box_name) then return end
+    if not (box_spec and settings()[box_spec.show_key]) then return end
     UIManager:unschedule(hideBox)
-    if box and box.name ~= box_name then
+    if box and box.name ~= box_spec.name then
         -- Left over from a slide on the other edge a moment ago.
         hideBox()
     end
     if box then
-        box:redrawNumber(box_value)
+        box:redrawNumber(box_spec.value, box_spec.level)
     else
         box = LevelBox:new{
-            name = box_name,
-            value = box_value,
-            widest_value = box_widest,
+            name = box_spec.name,
+            value = box_spec.value,
+            widest_value = box_spec.widest,
+            level = box_spec.level,
+            sample_face = box_spec.sample_face,
+            sample_max = box_spec.sample_max,
         }
         UIManager:show(box)
     end
@@ -273,13 +406,14 @@ end
 
 local finish
 
-local function begin(key, control, y)
-    local powerd = Device:getPowerDevice()
-    local min, max = control.range(powerd)
-    local level = control.get(powerd)
+local function begin(key, control, ui, y)
+    local target = control.target(ui)
+    local min, max = control.range(target)
+    local level = control.get(target)
     slide = {
         key = key,
         control = control,
+        target = target,
         min = min,
         max = max,
         start = level,
@@ -288,15 +422,27 @@ local function begin(key, control, y)
         anchor_y = y,
         level = level,
     }
-    box_name, box_value = control.name, control.value(powerd, level)
-    -- What the number's slot is sized for: this control's own top value.
-    box_widest = control.value(powerd, max)
+    box_spec = {
+        show_key = control.show_key,
+        name = control.name,
+        value = control.value(target, level),
+        -- What the number's slot is sized for: this control's own top value.
+        widest = control.widest and control.widest(target) or control.value(target, max),
+        level = level,
+    }
+    if control.sample and settings()[control.show_key] then
+        box_spec.sample_face = control.sample(target)
+        box_spec.sample_max = max
+    end
     drawBoxSoon()
 end
 
 local function moveTo(y)
-    local step = Screen:getHeight() * FULL_RANGE_TRAVEL / (slide.max - slide.min)
-    local level = Math.round(slide.start + (slide.anchor_y - y) / step)
+    local steps = slide.control.travel_steps or (slide.max - slide.min)
+    local step = Screen:getHeight() * FULL_RANGE_TRAVEL / steps
+    -- Whole steps away from where it started, which need not be a whole number
+    -- itself (a font size can be 22.5).
+    local level = slide.start + Math.round((slide.anchor_y - y) / step)
     -- Past either end, drag the anchor along with the finger, so that
     -- turning back takes effect at once instead of after retracing the excess.
     if level > slide.max then
@@ -308,27 +454,32 @@ local function moveTo(y)
     end
     if level == slide.level then return end
     slide.level = level
-    local powerd = Device:getPowerDevice()
-    slide.control.set(powerd, level)
-    box_value = slide.control.value(powerd, level)
+    if slide.control.set then slide.control.set(slide.target, level) end
+    box_spec.value = slide.control.value(slide.target, level)
+    box_spec.level = level
     drawBoxSoon()
 end
 
 finish = function()
     UIManager:unschedule(finish)
     if not slide then return end
+    local ended = slide
     slide = nil
-    -- As KOReader's own gesture does, so waking from sleep restores this state.
-    Device:getPowerDevice():updateResumeFrontlightState()
     UIManager:unschedule(releaseDraw)
     draw_held, draw_wanted = false, false
-    -- The last change may still have been waiting its turn to be drawn.
-    if not box or box.number.text ~= box_value then
-        drawBox()
-    else
+    if ended.control.hide_on_finish then
         UIManager:unschedule(hideBox)
+        hideBox()
+    else
+        -- The last change may still have been waiting its turn to be drawn.
+        if not box or box.number.text ~= box_spec.value then
+            drawBox()
+        else
+            UIManager:unschedule(hideBox)
+        end
+        UIManager:scheduleIn(HIDE_AFTER, hideBox)
     end
-    UIManager:scheduleIn(HIDE_AFTER, hideBox)
+    ended.control.done(ended.target, ended.level, ended.start)
 end
 
 local function abandon()
@@ -347,7 +498,7 @@ local function touchKey(pos)
     return pos.x .. ":" .. pos.y
 end
 
-local function onPan(ges)
+local function onPan(ges, ui)
     if not settings().enabled then return false end
     local key = touchKey(ges.start_pos)
     if slide and slide.key ~= key then
@@ -356,14 +507,14 @@ local function onPan(ges)
     end
     if not slide then
         if passed_on == key then return false end
-        local control = controlAt(ges.start_pos)
+        local control = controlAt(ges.start_pos, ui)
         if not control or math.abs(ges.relative.y) < math.abs(ges.relative.x) then
             -- Not on an edge, or heading sideways (a page turn): leave this
             -- touch alone until it lifts, even if it later turns vertical.
             passed_on = key
             return false
         end
-        begin(key, control, ges.pos.y)
+        begin(key, control, ui, ges.pos.y)
     end
     moveTo(ges.pos.y)
     UIManager:unschedule(finish)
@@ -382,7 +533,7 @@ end
 -- A quick slide ends in a "swipe" rather than a "pan_release", and one that
 -- changed direction on the way in a "multiswipe". Both are kept, so the
 -- Gestures plugin does not add its own jump on top of what was just set.
-local function onSwipe(ges)
+local function onSwipe(ges, ui)
     passed_on = nil
     if slide then
         if ges.end_pos then moveTo(ges.end_pos.y) end
@@ -392,9 +543,9 @@ local function onSwipe(ges)
     -- A flick too quick to have been seen as a slide first.
     if ges.ges ~= "swipe" or not settings().enabled then return false end
     if ges.direction ~= "north" and ges.direction ~= "south" then return false end
-    local control = controlAt(ges.pos)
+    local control = controlAt(ges.pos, ui)
     if not control then return false end
-    begin(touchKey(ges.pos), control, ges.pos.y)
+    begin(touchKey(ges.pos), control, ui, ges.pos.y)
     moveTo(ges.end_pos.y)
     finish()
     return true
@@ -412,6 +563,8 @@ if not Menu._livelight_wrapped then
         return menu.dimen ~= nil and menu.dimen.w == Screen:getWidth()
     end
 
+    -- No reader is passed on from a list: a list over a book (its table of
+    -- contents, say) is no place to change the book's font size.
     local menuOnPan = Menu.onPan
     function Menu:onPan(arg, ges)
         if fillsScreen(self) and not ges.mousewheel_direction and ges.start_pos and onPan(ges) then
@@ -477,6 +630,7 @@ function LiveLight:init()
     -- the zones below would never be offered anything while such a home
     -- screen is showing.
     local prefix = self.ui.document and "livelight_" or "filemanager_livelight_"
+    local ui = self.ui
     -- The zones cover the whole screen because a slide is recognized by where
     -- it started, and must be followed wherever the finger wanders after.
     self.ui:registerTouchZones({
@@ -492,7 +646,7 @@ function LiveLight:init()
                 "readerconfigmenu_pan",
                 "readerconfigmenu_ext_pan",
             }, "_pan"),
-            handler = onPan,
+            handler = function(ges) return onPan(ges, ui) end,
         },
         {
             id = prefix .. "pan_release",
@@ -519,14 +673,14 @@ function LiveLight:init()
                 "filemanager_swipe",
                 "filemanager_ext_swipe",
             }, ""),
-            handler = onSwipe,
+            handler = function(ges) return onSwipe(ges, ui) end,
         },
         {
             id = prefix .. "multiswipe",
             ges = "multiswipe",
             screen_zone = everywhere,
             overrides = { "multiswipe" },
-            handler = onSwipe,
+            handler = function(ges) return onSwipe(ges, ui) end,
         },
     })
 end
@@ -538,6 +692,7 @@ end
 local EDGE_CHOICES = {
     { value = "brightness", text = _("Brightness") },
     { value = "warmth", text = _("Warmth"), needs_warmth = true },
+    { value = "font_size", text = _("Font size") },
     { value = "off", text = _("Off") },
 }
 
@@ -572,7 +727,7 @@ local function edgeMenuItem(key, label)
                 end
             end
         end,
-        help_text = _("Off leaves this edge to whatever is set in the gesture manager."),
+        help_text = _("Font size works in books whose text KOReader lays out itself, such as EPUBs; elsewhere it counts as Off. Off leaves this edge to whatever is set in the gesture manager."),
         enabled_func = function() return settings().enabled end,
         sub_item_table = choices,
     }
@@ -585,7 +740,7 @@ function LiveLight:addToMainMenu(menu_items)
         sub_item_table = {
             {
                 text = _("Enable LiveLight"),
-                help_text = _("Slide a finger up or down the left edge for brightness, or the right edge for warmth (each edge can be changed below). The light follows your finger as it moves. When this is off, the edges go back to whatever is set in the gesture manager."),
+                help_text = _("Slide a finger up or down the left edge for brightness, or the right edge for warmth (each edge can be changed below, and can also be set to change the font size). The light follows your finger as it moves. When this is off, the edges go back to whatever is set in the gesture manager."),
                 checked_func = function() return settings().enabled end,
                 callback = function() saveSetting("enabled", not settings().enabled) end,
             },
@@ -598,6 +753,13 @@ function LiveLight:addToMainMenu(menu_items)
             },
             edgeMenuItem("left_edge", _("Left edge")),
             edgeMenuItem("right_edge", _("Right edge")),
+            {
+                text = _("Show font size preview"),
+                help_text = _("On an edge set to Font size, a box near the top of the screen shows the size and a sample of the book's font at that size, changing with every step of the slide. The book itself takes the new size when you lift your finger."),
+                enabled_func = function() return settings().enabled end,
+                checked_func = function() return settings().show_font_preview end,
+                callback = function() saveSetting("show_font_preview", not settings().show_font_preview) end,
+            },
         },
     }
 end
