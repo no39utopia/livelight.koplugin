@@ -18,7 +18,11 @@ swallows every pan before any touch zone sees it (and does nothing with it,
 unless it came from a mouse wheel). So the plugin also wraps Menu's three
 gesture handlers, and offers each pan to the same code first.
 
-An edge can also be set to change the font size of the book being read. A
+The top and bottom edges work the same way with a sideways slide: right for
+more, left for less. Any edge can be set to any control.
+
+An edge can also be set to change the font size of the book being read, or
+its line spacing, font weight or word spacing. A
 book has to be laid out again for every size, which is far too slow to do on
 every step, so while the finger moves only the box changes: it shows the size
 and, if wanted, a sample of the book's own font at that size. The new size is
@@ -89,6 +93,10 @@ local function settings()
     if stored.enabled == nil then stored.enabled = true end
     if stored.show_level == nil then stored.show_level = true end
     if stored.show_font_preview == nil then stored.show_font_preview = true end
+    -- The top and bottom edges are new, and start out off, so that nothing
+    -- anyone has set there in the gesture manager changes unless asked.
+    if stored.top_edge == nil then stored.top_edge = "off" end
+    if stored.bottom_edge == nil then stored.bottom_edge = "off" end
     -- What each edge does: "brightness", "warmth" or "off". Before these
     -- existed there was only a swap_sides switch, which they start out from.
     if stored.left_edge == nil then
@@ -228,6 +236,171 @@ local font_size = {
     end,
 }
 
+-- Book settings that KOReader offers as a row of buttons: line spacing, font
+-- weight and word spacing. A slide steps through the same values the buttons
+-- do. If the book is set to a value between them (with the fine-tune
+-- controls), that value is kept as one more step, so the slide starts from it
+-- without a jump. Like the font size, the book takes the new value on lift.
+
+local function readDefault(name)
+    local value
+    if G_defaults then
+        pcall(function() value = G_defaults:readSetting(name) end)
+    end
+    return value
+end
+
+-- KOReader's values as it ships them, for any it cannot give.
+local LINE_SPACINGS = {
+    { "DCREREADER_CONFIG_LINE_SPACE_PERCENT_X_TINY", 70 },
+    { "DCREREADER_CONFIG_LINE_SPACE_PERCENT_TINY", 75 },
+    { "DCREREADER_CONFIG_LINE_SPACE_PERCENT_XX_SMALL", 80 },
+    { "DCREREADER_CONFIG_LINE_SPACE_PERCENT_X_SMALL", 85 },
+    { "DCREREADER_CONFIG_LINE_SPACE_PERCENT_SMALL", 90 },
+    { "DCREREADER_CONFIG_LINE_SPACE_PERCENT_L_SMALL", 95 },
+    { "DCREREADER_CONFIG_LINE_SPACE_PERCENT_MEDIUM", 100 },
+    { "DCREREADER_CONFIG_LINE_SPACE_PERCENT_L_MEDIUM", 105 },
+    { "DCREREADER_CONFIG_LINE_SPACE_PERCENT_XL_MEDIUM", 110 },
+    { "DCREREADER_CONFIG_LINE_SPACE_PERCENT_XXL_MEDIUM", 115 },
+    { "DCREREADER_CONFIG_LINE_SPACE_PERCENT_LARGE", 120 },
+    { "DCREREADER_CONFIG_LINE_SPACE_PERCENT_X_LARGE", 125 },
+    { "DCREREADER_CONFIG_LINE_SPACE_PERCENT_XX_LARGE", 130 },
+}
+-- The font weight buttons' values are fixed in KOReader, not settings.
+local FONT_WEIGHTS = { -1, -0.5, 0, 0.5, 1, 1.5, 3 }
+local WORD_SPACINGS = {
+    { "DCREREADER_CONFIG_WORD_SPACING_SMALL", { 75, 50 }, _("Small") },
+    { "DCREREADER_CONFIG_WORD_SPACING_MEDIUM", { 95, 75 }, _("Medium") },
+    { "DCREREADER_CONFIG_WORD_SPACING_LARGE", { 100, 90 }, _("Large") },
+}
+-- However few values there are, a step is never longer than this share of
+-- the full travel, so that three word spacings do not need the whole screen.
+local MIN_TRAVEL_STEPS = 8
+
+local function makeBookControl(spec)
+    -- The values to step through, in order, with the book's own if it is
+    -- not one of them. Worked out once per slide, when it starts.
+    local function steps(ui)
+        local values = spec.values()
+        local current = ui.font.configurable[spec.key]
+        local found = false
+        for _, v in ipairs(values) do
+            if spec.same(v, current) then found = true break end
+        end
+        if not found and current ~= nil then
+            table.insert(values, current)
+        end
+        table.sort(values, function(a, b) return spec.order(a) < spec.order(b) end)
+        local index = 1
+        for i, v in ipairs(values) do
+            if spec.same(v, current) then index = i end
+        end
+        return values, index
+    end
+    return {
+        target = function(ui)
+            local values, index = steps(ui)
+            return { ui = ui, values = values, index = index }
+        end,
+        range = function(t) return 1, #t.values end,
+        travel_steps_for = function(t) return math.max(#t.values - 1, MIN_TRAVEL_STEPS) end,
+        get = function(t) return t.index end,
+        name = spec.name,
+        value = function(t, level) return spec.label(t.values[level]) end,
+        widest = function(t)
+            local widest = ""
+            for _, v in ipairs(t.values) do
+                local label = spec.label(v)
+                if #label > #widest then widest = label end
+            end
+            return widest
+        end,
+        show_key = "show_level",
+        hide_on_finish = true,
+        done = function(t, level, start)
+            if level == start then return end
+            local value = t.values[level]
+            UIManager:nextTick(function()
+                t.ui:handleEvent(Event:new(spec.event, value))
+            end)
+        end,
+    }
+end
+
+local function same(a, b) return a == b end
+local function itself(v) return v end
+
+local line_spacing = makeBookControl{
+    name = _("Line spacing"),
+    key = "line_spacing",
+    event = "SetLineSpace",
+    values = function()
+        local values, seen = {}, {}
+        for _, entry in ipairs(LINE_SPACINGS) do
+            local v = readDefault(entry[1])
+            if type(v) ~= "number" then v = entry[2] end
+            if not seen[v] then seen[v] = true; table.insert(values, v) end
+        end
+        return values
+    end,
+    same = same,
+    order = itself,
+    label = function(v) return string.format("%d%%", v) end,
+}
+
+local font_weight = makeBookControl{
+    name = _("Font weight"),
+    key = "font_base_weight",
+    event = "SetFontBaseWeight",
+    values = function()
+        local values = {}
+        for i, v in ipairs(FONT_WEIGHTS) do values[i] = v end
+        return values
+    end,
+    same = same,
+    order = itself,
+    -- As KOReader writes them: -1, -0.5, 0, +0.5, +1 ...
+    label = function(v)
+        if v == 0 then return "0" end
+        local text = (v == math.floor(v)) and string.format("%+d", v) or string.format("%+.2f", v)
+        return (text:gsub("(%.%d-)0+$", "%1"))
+    end,
+}
+
+local word_spacing = makeBookControl{
+    name = _("Word spacing"),
+    key = "word_spacing",
+    event = "SetWordSpacing",
+    values = function()
+        local values = {}
+        for _, entry in ipairs(WORD_SPACINGS) do
+            local v = readDefault(entry[1])
+            if type(v) ~= "table" or type(v[1]) ~= "number" or type(v[2]) ~= "number" then v = entry[2] end
+            local duplicate = false
+            for _, w in ipairs(values) do
+                if w[1] == v[1] and w[2] == v[2] then duplicate = true end
+            end
+            if not duplicate then table.insert(values, { v[1], v[2] }) end
+        end
+        return values
+    end,
+    same = function(a, b)
+        return type(a) == "table" and type(b) == "table" and a[1] == b[1] and a[2] == b[2]
+    end,
+    -- Wider spaces are more spacing; with equal widths, less room to shrink them is.
+    order = function(v) return v[1] * 1000 - v[2] end,
+    label = function(v)
+        for _, entry in ipairs(WORD_SPACINGS) do
+            local d = readDefault(entry[1])
+            if type(d) ~= "table" then d = entry[2] end
+            if d[1] == v[1] and d[2] == v[2] then
+                return string.format("%s (%d%%, %d%%)", entry[3], v[1], v[2])
+            end
+        end
+        return string.format("%d%%, %d%%", v[1], v[2])
+    end,
+}
+
 -- A slide that is kept and changes nothing.
 local nothing = {
     target = function() end,
@@ -238,24 +411,47 @@ local nothing = {
     done = function() end,
 }
 
--- What a touch starting at pos controls, if anything. ui is the reader the
--- touch reached, or nil outside one (the file browser, a full-screen list).
-local function controlAt(pos, ui)
-    local width = Screen:getWidth()
-    local on_left = pos.x < width * EDGE
-    if not on_left and pos.x < width * (1 - EDGE) then return end
+-- The controls that change a book's layout, by setting name.
+local BOOK_CONTROLS = {
+    font_size = font_size,
+    line_spacing = line_spacing,
+    font_weight = font_weight,
+    word_spacing = word_spacing,
+}
+
+-- Which edge a touch starting at pos is on, for a slide in this direction:
+-- up and down belong to the side edges, left and right to the top and
+-- bottom. So in a corner, the direction decides.
+local function edgeAt(pos, vertical)
+    if vertical then
+        local width = Screen:getWidth()
+        if pos.x < width * EDGE then return "left_edge" end
+        if pos.x >= width * (1 - EDGE) then return "right_edge" end
+    else
+        local height = Screen:getHeight()
+        if pos.y < height * EDGE then return "top_edge" end
+        if pos.y >= height * (1 - EDGE) then return "bottom_edge" end
+    end
+end
+
+-- What a slide starting at pos and heading that way controls, if anything.
+-- ui is the reader the touch reached, or nil outside one (the file browser,
+-- a full-screen list).
+local function controlAt(pos, vertical, ui)
+    local edge = edgeAt(pos, vertical)
+    if not edge then return end
     -- An edge that is off returns nothing, so its touches are passed on to
     -- whatever the gesture manager has there.
-    local choice = settings()[on_left and "left_edge" or "right_edge"]
+    local choice = settings()[edge]
     if choice == "brightness" then
         return brightness
     elseif choice == "warmth" and Device:hasNaturalLight() then
         return warmth
-    elseif choice == "font_size" then
-        if ui and ui.document and ui.rolling and ui.font then return font_size end
-        -- No font size here (the file browser, a PDF, a list): the edge is
-        -- still kept, so a swipe on it never sets off what the gesture
-        -- manager has there. It just does nothing.
+    elseif BOOK_CONTROLS[choice] then
+        if ui and ui.document and ui.rolling and ui.font then return BOOK_CONTROLS[choice] end
+        -- Nothing of the kind here (the file browser, a PDF, a list): the
+        -- edge is still kept, so a swipe on it never sets off what the
+        -- gesture manager has there. It just does nothing.
         return nothing
     end
 end
@@ -374,7 +570,10 @@ end
 -- ── Slide state ─────────────────────────────────────────────────────────────
 -- Shared by the file browser's and the reader's instance of the plugin.
 
-local slide = nil         -- { key, control, target, min, max, start, anchor_y, level }
+-- A slide follows the finger along one axis: up the side edges, rightward
+-- along the top and bottom. Its "position" is measured so that more is always
+-- a bigger number: -y for the side edges, x for the others.
+local slide = nil         -- { key, control, target, vertical, min, max, start, anchor, level }
 local passed_on = nil     -- key of a touch that was looked at and left to others
 local box = nil
 -- What the box should show: { show_key, name, value, widest, level,
@@ -438,7 +637,12 @@ end
 
 local finish
 
-local function begin(key, control, ui, y)
+local function along(pos, vertical)
+    if vertical then return -pos.y end
+    return pos.x
+end
+
+local function begin(key, control, ui, vertical, pos)
     local target = control.target(ui)
     local min, max = control.range(target)
     local level = control.get(target)
@@ -446,12 +650,13 @@ local function begin(key, control, ui, y)
         key = key,
         control = control,
         target = target,
+        vertical = vertical,
         min = min,
         max = max,
         start = level,
         -- Measured from here rather than from where the finger landed, so the
         -- light does not jump by the distance it took to be seen as a slide.
-        anchor_y = y,
+        anchor = along(pos, vertical),
         level = level,
     }
     box_spec = {
@@ -469,20 +674,25 @@ local function begin(key, control, ui, y)
     drawBoxSoon()
 end
 
-local function moveTo(y)
-    local steps = slide.control.travel_steps or (slide.max - slide.min)
-    local step = Screen:getHeight() * FULL_RANGE_TRAVEL / steps
+local function moveTo(pos)
+    local control = slide.control
+    local steps = control.travel_steps
+        or (control.travel_steps_for and control.travel_steps_for(slide.target))
+        or (slide.max - slide.min)
+    local length = slide.vertical and Screen:getHeight() or Screen:getWidth()
+    local step = length * FULL_RANGE_TRAVEL / steps
+    local p = along(pos, slide.vertical)
     -- Whole steps away from where it started, which need not be a whole number
     -- itself (a font size can be 22.5).
-    local level = slide.start + Math.round((slide.anchor_y - y) / step)
+    local level = slide.start + Math.round((p - slide.anchor) / step)
     -- Past either end, drag the anchor along with the finger, so that
     -- turning back takes effect at once instead of after retracing the excess.
     if level > slide.max then
         level = slide.max
-        slide.anchor_y = y + (level - slide.start) * step
+        slide.anchor = p - (level - slide.start) * step
     elseif level < slide.min then
         level = slide.min
-        slide.anchor_y = y + (level - slide.start) * step
+        slide.anchor = p - (level - slide.start) * step
     end
     if level == slide.level then return end
     slide.level = level
@@ -539,16 +749,18 @@ local function onPan(ges, ui)
     end
     if not slide then
         if passed_on == key then return false end
-        local control = controlAt(ges.start_pos, ui)
-        if not control or math.abs(ges.relative.y) < math.abs(ges.relative.x) then
-            -- Not on an edge, or heading sideways (a page turn): leave this
-            -- touch alone until it lifts, even if it later turns vertical.
+        local vertical = math.abs(ges.relative.y) >= math.abs(ges.relative.x)
+        local control = controlAt(ges.start_pos, vertical, ui)
+        if not control then
+            -- Not on an edge, or not heading along it (sideways off a side
+            -- edge is a page turn, and down off the top opens the menu):
+            -- leave this touch alone until it lifts, even if it turns.
             passed_on = key
             return false
         end
-        begin(key, control, ui, ges.pos.y)
+        begin(key, control, ui, vertical, ges.pos)
     end
-    moveTo(ges.pos.y)
+    moveTo(ges.pos)
     UIManager:unschedule(finish)
     UIManager:scheduleIn(GIVE_UP_AFTER, finish)
     return true
@@ -557,7 +769,7 @@ end
 local function onPanRelease(ges)
     passed_on = nil
     if not slide then return false end
-    moveTo(ges.pos.y)
+    moveTo(ges.pos)
     finish()
     return true
 end
@@ -568,17 +780,24 @@ end
 local function onSwipe(ges, ui)
     passed_on = nil
     if slide then
-        if ges.end_pos then moveTo(ges.end_pos.y) end
+        if ges.end_pos then moveTo(ges.end_pos) end
         finish()
         return true
     end
     -- A flick too quick to have been seen as a slide first.
     if ges.ges ~= "swipe" or not settings().enabled then return false end
-    if ges.direction ~= "north" and ges.direction ~= "south" then return false end
-    local control = controlAt(ges.pos, ui)
+    local vertical
+    if ges.direction == "north" or ges.direction == "south" then
+        vertical = true
+    elseif ges.direction == "east" or ges.direction == "west" then
+        vertical = false
+    else
+        return false
+    end
+    local control = controlAt(ges.pos, vertical, ui)
     if not control then return false end
-    begin(touchKey(ges.pos), control, ui, ges.pos.y)
-    moveTo(ges.end_pos.y)
+    begin(touchKey(ges.pos), control, ui, vertical, ges.pos)
+    moveTo(ges.end_pos)
     finish()
     return true
 end
@@ -650,6 +869,10 @@ function LiveLight:init()
         "one_finger_swipe_left_edge_up",
         "one_finger_swipe_right_edge_down",
         "one_finger_swipe_right_edge_up",
+        "one_finger_swipe_top_edge_right",
+        "one_finger_swipe_top_edge_left",
+        "one_finger_swipe_bottom_edge_right",
+        "one_finger_swipe_bottom_edge_left",
     }
     local function ahead_of(ids, suffix)
         for _, id in ipairs(edge_swipes) do
@@ -726,6 +949,9 @@ local EDGE_CHOICES = {
     { value = "brightness", text = _("Brightness") },
     { value = "warmth", text = _("Warmth"), needs_warmth = true },
     { value = "font_size", text = _("Font size") },
+    { value = "line_spacing", text = _("Line spacing") },
+    { value = "font_weight", text = _("Font weight") },
+    { value = "word_spacing", text = _("Word spacing") },
     { value = "off", text = _("Off") },
 }
 
@@ -737,9 +963,13 @@ local function edgeChoice(key)
     return choice
 end
 
+local BOOK_HELP = _("Font size, line spacing, font weight and word spacing work in books whose text KOReader lays out itself, such as EPUBs, and go through the same values as KOReader's own buttons for them. The book takes the new value when you lift your finger. Elsewhere the edge does nothing, but still takes priority over the gesture manager. Off leaves this edge to whatever is set in the gesture manager.")
+local SIDE_HELP = _("Slide up for more, down for less.") .. " " .. BOOK_HELP
+local TOP_BOTTOM_HELP = _("Slide right for more, left for less. Sliding down from the top or up from the bottom still opens KOReader's menus.") .. " " .. BOOK_HELP
+
 -- One menu line per edge, showing its current choice, that opens a short
 -- list to pick from.
-local function edgeMenuItem(key, label)
+local function edgeMenuItem(key, label, help)
     local choices = {}
     for _, choice in ipairs(EDGE_CHOICES) do
         if not choice.needs_warmth or Device:hasNaturalLight() then
@@ -760,7 +990,7 @@ local function edgeMenuItem(key, label)
                 end
             end
         end,
-        help_text = _("Font size works in books whose text KOReader lays out itself, such as EPUBs. It goes from the smallest to the largest of KOReader's font sizes. Elsewhere the edge does nothing, but still takes priority over the gesture manager. Off leaves this edge to whatever is set in the gesture manager."),
+        help_text = help,
         enabled_func = function() return settings().enabled end,
         sub_item_table = choices,
     }
@@ -773,19 +1003,21 @@ function LiveLight:addToMainMenu(menu_items)
         sub_item_table = {
             {
                 text = _("Enable LiveLight"),
-                help_text = _("Slide a finger up or down the left edge for brightness, or the right edge for warmth (each edge can be changed below, and can also be set to change the font size). The light follows your finger as it moves. When this is off, the edges go back to whatever is set in the gesture manager."),
+                help_text = _("Slide a finger up or down the left edge for brightness, or the right edge for warmth. Each edge, the top and bottom ones included, can be set below to brightness, warmth, font size, line spacing, font weight or word spacing. The light follows your finger as it moves. When this is off, the edges go back to whatever is set in the gesture manager."),
                 checked_func = function() return settings().enabled end,
                 callback = function() saveSetting("enabled", not settings().enabled) end,
             },
             {
                 text = _("Show level while sliding"),
-                help_text = _("A small box near the top of the screen with the current brightness or warmth. It disappears a moment after you lift your finger."),
+                help_text = _("A small box near the top of the screen with the current brightness, warmth, line spacing, font weight or word spacing. It disappears a moment after you lift your finger."),
                 enabled_func = function() return settings().enabled end,
                 checked_func = function() return settings().show_level end,
                 callback = function() saveSetting("show_level", not settings().show_level) end,
             },
-            edgeMenuItem("left_edge", _("Left edge")),
-            edgeMenuItem("right_edge", _("Right edge")),
+            edgeMenuItem("left_edge", _("Left edge"), SIDE_HELP),
+            edgeMenuItem("right_edge", _("Right edge"), SIDE_HELP),
+            edgeMenuItem("top_edge", _("Top edge"), TOP_BOTTOM_HELP),
+            edgeMenuItem("bottom_edge", _("Bottom edge"), TOP_BOTTOM_HELP),
             {
                 text = _("Show font size preview"),
                 help_text = _("On an edge set to Font size, a box near the top of the screen shows the size and a sample of the book's font at that size, changing with every step of the slide. The book itself takes the new size when you lift your finger."),

@@ -134,11 +134,18 @@ local function rollingBook(size)
     local ui = {
         document = {},
         rolling = {},
-        font = { font_face = "Noto Serif", configurable = { font_size = size } },
+        font = { font_face = "Noto Serif", configurable = {
+            font_size = size, line_spacing = 100, font_base_weight = 0, word_spacing = { 95, 75 },
+        } },
     }
     function ui:handleEvent(ev)
-        font_events[#font_events + 1] = ev.name .. " " .. tostring(ev.arg)
-        if ev.name == "SetFontSize" then self.font.configurable.font_size = ev.arg end
+        local arg = type(ev.arg) == "table" and table.concat(ev.arg, "/") or tostring(ev.arg)
+        font_events[#font_events + 1] = ev.name .. " " .. arg
+        local c = self.font.configurable
+        if ev.name == "SetFontSize" then c.font_size = ev.arg end
+        if ev.name == "SetLineSpace" then c.line_spacing = ev.arg end
+        if ev.name == "SetFontBaseWeight" then c.font_base_weight = ev.arg end
+        if ev.name == "SetWordSpacing" then c.word_spacing = ev.arg end
         return true
     end
     return ui
@@ -454,15 +461,15 @@ do
     plugin:addToMainMenu(items)
     local sub = items.livelight.sub_item_table
     check("menu entry is named LiveLight", items.livelight.text == "LiveLight")
-    check("under Taps and gestures with five items", items.livelight.sorting_hint == "taps_and_gestures" and #sub == 5)
+    check("under Taps and gestures with seven items", items.livelight.sorting_hint == "taps_and_gestures" and #sub == 7)
     check("both on by default", sub[1].checked_func() and sub[2].checked_func())
     check("edges show their choice: brightness left, warmth right", sub[3].text_func() == "Left edge: Brightness" and sub[4].text_func() == "Right edge: Warmth", sub[3].text_func())
     local right = sub[4].sub_item_table
-    check("each edge offers brightness, warmth, font size or off, as radio buttons", #right == 4 and right[1].text == "Brightness" and right[2].text == "Warmth" and right[3].text == "Font size" and right[4].text == "Off" and right[4].radio)
-    check("only the current choice is marked", right[2].checked_func() and not right[1].checked_func() and not right[3].checked_func() and not right[4].checked_func())
-    right[4].callback()
-    check("picking Off is saved and shown on the edge's line", settings.livelight.right_edge == "off" and sub[4].text_func() == "Right edge: Off" and right[4].checked_func())
-    check("the choice list stays open to show the new mark", right[4].keep_menu_open == true)
+    check("each edge offers brightness, warmth, font size, line spacing, font weight, word spacing or off, as radio buttons", #right == 7 and right[1].text == "Brightness" and right[2].text == "Warmth" and right[3].text == "Font size" and right[4].text == "Line spacing" and right[5].text == "Font weight" and right[6].text == "Word spacing" and right[7].text == "Off" and right[7].radio)
+    check("only the current choice is marked", right[2].checked_func() and not right[1].checked_func() and not right[3].checked_func() and not right[7].checked_func())
+    right[7].callback()
+    check("picking Off is saved and shown on the edge's line", settings.livelight.right_edge == "off" and sub[4].text_func() == "Right edge: Off" and right[7].checked_func())
+    check("the choice list stays open to show the new mark", right[7].keep_menu_open == true)
     right[3].callback()
     check("picking Font size is saved and shown", settings.livelight.right_edge == "font_size" and sub[4].text_func() == "Right edge: Font size")
     right[2].callback()
@@ -471,8 +478,18 @@ do
     sub[2].callback(); check("box toggle saved", settings.livelight.show_level == false); sub[2].callback()
     sub[1].callback(); check("main toggle saved; box toggle grayed out with it", settings.livelight.enabled == false and sub[2].enabled_func() == false)
     sub[1].callback(); check("and back on", settings.livelight.enabled == true and sub[2].enabled_func() == true)
-    check("font size preview on by default, after the edges", sub[5].text == "Show font size preview" and sub[5].checked_func())
-    sub[5].callback(); check("preview toggle saved", settings.livelight.show_font_preview == false); sub[5].callback()
+    check("top and bottom edges listed after the side ones, off by default", sub[5].text_func() == "Top edge: Off" and sub[6].text_func() == "Bottom edge: Off", sub[5].text_func())
+    local longest = 0
+    for _, edge in ipairs({ 3, 4, 5, 6 }) do
+        for _, choice in ipairs(sub[edge].sub_item_table) do
+            choice.callback(); longest = math.max(longest, #sub[edge].text_func())
+        end
+    end
+    check("every edge line fits the menu whatever it is set to", longest <= 26, longest)
+    settings.livelight.left_edge, settings.livelight.right_edge = "brightness", "warmth"
+    settings.livelight.top_edge, settings.livelight.bottom_edge = "off", "off"
+    check("font size preview on by default, after the edges", sub[7].text == "Show font size preview" and sub[7].checked_func())
+    sub[7].callback(); check("preview toggle saved", settings.livelight.show_font_preview == false); sub[7].callback()
 end
 
 do
@@ -518,8 +535,8 @@ do
     local items = {}
     plugin:addToMainMenu(items)
     local sub = items.livelight.sub_item_table
-    check("warmth is not offered", #sub[4].sub_item_table == 3 and sub[4].sub_item_table[3].text == "Off")
-    check("and the right edge, set to warmth by default, says Off", sub[4].text_func() == "Right edge: Off" and sub[4].sub_item_table[3].checked_func())
+    check("warmth is not offered", #sub[4].sub_item_table == 6 and sub[4].sub_item_table[6].text == "Off")
+    check("and the right edge, set to warmth by default, says Off", sub[4].text_func() == "Right edge: Off" and sub[4].sub_item_table[6].checked_func())
     sub[4].sub_item_table[1].callback()
     down(RIGHT, 1000)
     check("choosing brightness there makes the right edge work", slide(RIGHT, 700) == true and powerd.fl_intensity > 40)
@@ -799,6 +816,154 @@ do
     down(RIGHT, 1000); slide(RIGHT, 1000 - PAN_THRESHOLD - 1)
     check("the brightness box is replaced by the font size one", boxText() == "Font size 20", boxText())
     lift()
+end
+
+local TOP, BOTTOM = 40, H - 40
+local function events() return table.concat(font_events, ",") end
+do
+    fresh("top and bottom edges are off unless set: everything passes through")
+    down(200, TOP)
+    check("sideways along the top passed on", slide(700, TOP) == false and lift() == false and #light_log == 0)
+    down(200, BOTTOM); finger.x = 800
+    check("a flick along the bottom passed on", flick() == false and #light_log == 0)
+end
+do
+    fresh("top edge set to brightness: slide right for more, left for less")
+    settings.livelight = { top_edge = "brightness" }
+    down(300, TOP)
+    slide(300 + PAN_THRESHOLD + 1, TOP)
+    check("no jump when the slide is recognized", powerd.fl_intensity == 40, powerd.fl_intensity)
+    slide(300 + PAN_THRESHOLD + 1 + W * 0.7 * 0.2, TOP)
+    check("a fifth of the width-based travel to the right is +20, live", powerd.fl_intensity == 60, powerd.fl_intensity)
+    check("box shows it", boxText() == "Brightness 60", boxText())
+    slide(300 + PAN_THRESHOLD + 1 - W * 0.7 * 0.1, TOP)
+    check("back left past the start lowers it", powerd.fl_intensity == 30, powerd.fl_intensity)
+    check("lift kept", lift() == true)
+    down(MIDDLE, TOP)
+    check("down from the top (KOReader's menu) is passed on", slide(MIDDLE, 400) == false)
+    lift()
+    down(MIDDLE, 700)
+    check("sideways in the middle of the page (a page turn) is passed on", slide(100, 700) == false)
+    lift()
+end
+do
+    fresh("corners: the direction decides which edge a slide belongs to")
+    settings.livelight = { left_edge = "brightness", top_edge = "warmth" }
+    down(LEFT, TOP + 10); slide(LEFT + 300, TOP + 10); lift()
+    check("sideways from the top-left corner is the top edge (warmth)", powerd:toNativeWarmth(powerd.fl_warmth) > 5 and powerd.fl_intensity == 40, log())
+    light_log = {}
+    down(LEFT, TOP + 10); slide(LEFT, TOP + 400); lift()
+    check("downward from the same corner is the left edge (brightness)", powerd.fl_intensity < 40, log())
+end
+do
+    fresh("bottom edge: a quick flick to the right")
+    settings.livelight = { bottom_edge = "brightness" }
+    down(200, BOTTOM); finger.x = 200 + W * 0.7 * 0.3
+    check("flick kept", flick() == true)
+    check("raised by 30", powerd.fl_intensity == 70, powerd.fl_intensity)
+    down(MIDDLE, BOTTOM); finger.y = BOTTOM - 400
+    check("an upward flick from the bottom (KOReader's settings) is passed on", flick() == false)
+end
+do
+    fresh("line spacing on the bottom edge steps through KOReader's values")
+    settings.livelight = { bottom_edge = "line_spacing" }
+    local book = rollingBook(22)
+    font_events = {}
+    plugin = newPlugin(nil, book)
+    local STEP = W * 0.7 / 12 -- 13 values, 12 steps
+    down(200, BOTTOM); slide(200 + PAN_THRESHOLD + 1, BOTTOM)
+    check("box shows the book's line spacing", boxText() == "Line spacing 100%", boxText())
+    slide(200 + PAN_THRESHOLD + 1 + STEP * 2, BOTTOM)
+    advance(0.2)
+    check("two steps right is 110%", boxText() == "Line spacing 110%", boxText())
+    check("nothing laid out while sliding", #font_events == 0, events())
+    lift()
+    check("box goes on lift", not boxVisible())
+    advance(0)
+    check("then the book is set to 110%", events() == "SetLineSpace 110", events())
+    font_events = {}
+    down(900, BOTTOM); slide(10, BOTTOM); lift(); advance(0)
+    check("all the way left stops at 70%", events() == "SetLineSpace 70", events())
+end
+do
+    fresh("line spacing set between KOReader's values is kept as a step")
+    settings.livelight = { left_edge = "line_spacing" }
+    local book = rollingBook(22)
+    book.font.configurable.line_spacing = 102
+    font_events = {}
+    plugin = newPlugin(nil, book)
+    down(LEFT, 1000); slide(LEFT, 1000 - PAN_THRESHOLD - 1)
+    check("starts at 102% without a jump", boxText() == "Line spacing 102%", boxText())
+    slide(LEFT, 1000 - PAN_THRESHOLD - 1 - H * 0.7 / 13); lift(); advance(0)
+    check("one step up is the next of KOReader's values, 105%", events() == "SetLineSpace 105", events())
+end
+do
+    fresh("font weight through KOReader's button values")
+    settings.livelight = { top_edge = "font_weight" }
+    local book = rollingBook(22)
+    font_events = {}
+    plugin = newPlugin(nil, book)
+    local STEP = W * 0.7 / 8 -- 7 values, but never fewer than 8 steps of travel
+    down(200, TOP); slide(200 + PAN_THRESHOLD + 1, TOP)
+    check("box shows 0", boxText() == "Font weight 0", boxText())
+    slide(200 + PAN_THRESHOLD + 1 + STEP * 1, TOP); advance(0.2)
+    check("one step right is +0.5", boxText() == "Font weight +0.5", boxText())
+    slide(200 + PAN_THRESHOLD + 1 + STEP * 4, TOP); advance(0.2)
+    check("four steps right is +3, the top", boxText() == "Font weight +3", boxText())
+    lift(); advance(0)
+    check("applied: 3", events() == "SetFontBaseWeight 3", events())
+    font_events = {}
+    down(900, TOP); slide(10, TOP); lift(); advance(0)
+    check("all the way left stops at -1", events() == "SetFontBaseWeight -1", events())
+end
+do
+    fresh("word spacing: small, medium, large")
+    settings.livelight = { right_edge = "word_spacing" }
+    local book = rollingBook(22)
+    font_events = {}
+    plugin = newPlugin(nil, book)
+    local STEP = H * 0.7 / 8
+    down(RIGHT, 1000); slide(RIGHT, 1000 - PAN_THRESHOLD - 1)
+    check("box shows medium", boxText() == "Word spacing Medium (95%, 75%)", boxText())
+    slide(RIGHT, 1000 - PAN_THRESHOLD - 1 - STEP); advance(0.2)
+    check("one step up is large", boxText() == "Word spacing Large (100%, 90%)", boxText())
+    slide(RIGHT, 1000 - PAN_THRESHOLD - 1 - STEP * 3); advance(0.2)
+    check("and stays there", boxText() == "Word spacing Large (100%, 90%)", boxText())
+    slide(RIGHT, 1000 - PAN_THRESHOLD - 1 + STEP * 1); lift(); advance(0)
+    check("back down two steps is small, applied as its pair", events() == "SetWordSpacing 75/50", events())
+end
+do
+    fresh("a slide that ends where it began changes nothing in the book")
+    settings.livelight = { left_edge = "font_weight" }
+    local book = rollingBook(22)
+    font_events = {}
+    plugin = newPlugin(nil, book)
+    down(LEFT, 1000); slide(LEFT, 700); slide(LEFT, 1000 - PAN_THRESHOLD - 1); lift(); advance(0)
+    check("no event", #font_events == 0, events())
+end
+do
+    fresh("layout settings where there is no book: the edge is kept, nothing changes")
+    settings.livelight = { top_edge = "line_spacing" }
+    plugin = newPlugin()
+    down(200, TOP)
+    check("file browser: kept", slide(800, TOP) == true and lift() == true and #shown == 0 and #light_log == 0)
+end
+do
+    fresh("level box turned off hides the layout settings' box too")
+    settings.livelight = { left_edge = "line_spacing", show_level = false }
+    local book = rollingBook(22)
+    font_events = {}
+    plugin = newPlugin(nil, book)
+    down(LEFT, 1000); slide(LEFT, 600)
+    check("no box", #shown == 0)
+    lift(); advance(0)
+    check("still applied", #font_events == 1, events())
+end
+do
+    fresh("zones are ahead of the Gestures plugin's top and bottom edge swipes")
+    local function has(list, id) for _, v in ipairs(list) do if v == id then return true end end return false end
+    check("all four", has(zones.swipe.overrides, "one_finger_swipe_top_edge_right") and has(zones.swipe.overrides, "one_finger_swipe_top_edge_left")
+        and has(zones.swipe.overrides, "one_finger_swipe_bottom_edge_right") and has(zones.swipe.overrides, "one_finger_swipe_bottom_edge_left"))
 end
 
 print(failures == 0 and "\nALL PASSED" or ("\n" .. failures .. " FAILED"))

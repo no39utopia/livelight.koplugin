@@ -4,7 +4,8 @@ A KOReader plugin that makes the brightness and warmth edge swipes behave the wa
 
 - Slide up or down the **left edge** of the screen for brightness.
 - Slide up or down the **right edge** for warmth.
-- Prefer them the other way round, or want one edge left for something else? Each edge can be set to brightness, warmth, font size or off.
+- The **top and bottom edges** work the same way with a sideways slide: right for more, left for less. They're off until you set them.
+- Prefer them the other way round, or want one edge left for something else? Each of the four edges can be set to brightness, warmth, font size, line spacing, font weight, word spacing or off.
 - Set an edge to **font size** and slide to make a book's text bigger or smaller. A preview box shows the size and a sample of the book's font at that size, changing with every step; the book takes the new size when you lift your finger.
 - A small box shows the level as you go.
 
@@ -58,9 +59,23 @@ Put a finger on the left or right edge of the screen (the outer eighth) and slid
 Top menu → gear icon → Taps and gestures → LiveLight:
 
 - **Enable LiveLight**: the main on/off switch.
-- **Show level while sliding**: show or hide the box with the number.
-- **Left edge** and **Right edge**: what each edge does. Choose **Brightness**, **Warmth**, **Font size** or **Off**. An edge set to Off goes back to whatever you've set for it in KOReader's own gesture settings.
+- **Show level while sliding**: show or hide the box with the number (for brightness, warmth, line spacing, font weight and word spacing).
+- **Left edge**, **Right edge**, **Top edge** and **Bottom edge**: what each edge does. Choose **Brightness**, **Warmth**, **Font size**, **Line spacing**, **Font weight**, **Word spacing** or **Off**. An edge set to Off goes back to whatever you've set for it in KOReader's own gesture settings.
 - **Show font size preview**: show or hide the box with the font size and a sample of the book's font while sliding on a Font size edge.
+
+### Top and bottom edges
+
+Put a finger in the top or bottom eighth of the screen and slide sideways. In a corner, the direction decides: up or down belongs to the side edge, sideways to the top or bottom one. Sliding down from the top or up from the bottom still opens KOReader's menus, and a sideways swipe in the middle of the page still turns it. A sideways swipe that starts in a top or bottom strip set to something other than Off no longer turns the page.
+
+### Line spacing, font weight and word spacing
+
+These step through the same values as KOReader's own buttons for them:
+
+- **Line spacing**: 70% to 130% in steps of 5 (KOReader's `DCREREADER_CONFIG_LINE_SPACE_PERCENT_*` settings).
+- **Font weight**: −1, −½, 0, +½, +1, +1½, +3.
+- **Word spacing**: small, medium, large (KOReader's `DCREREADER_CONFIG_WORD_SPACING_*` settings).
+
+If a book is set to a value between those (with the fine-tune controls), that value is kept as one more step, so the slide starts from it without a jump. As with font size, the box shows the value while you slide and the book takes it when you lift. They work in the same books as font size, and elsewhere the edge does nothing but still keeps your gesture-manager swipe from firing.
 
 ### Font size
 
