@@ -671,13 +671,13 @@ do
     local book = rollingBook(22)
     font_events = {}
     plugin = newPlugin(nil, book)
-    local STEP = FULL / 30
+    local STEP = FULL / 32 -- KOReader's sizes go from 12 to 44
     down(RIGHT, 1000)
     slide(RIGHT, 1000 - PAN_THRESHOLD - 1)
     check("box shows the current size", boxText() == "Font size 22", boxText())
     local b = shown[#shown]
     check("with a sample at that size, in the book's font slot", b.sample ~= nil and b.sample.face.size == 22, b.sample and b.sample.face.size)
-    check("sample slot sized for the largest size the slide can reach", b.sample_max == 72, b.sample_max)
+    check("sample slot sized for the largest of KOReader's font sizes", b.sample_max == 44, b.sample_max)
     slide(RIGHT, 1000 - PAN_THRESHOLD - 1 - STEP * 4)
     advance(0.2)
     check("four steps up shows 26", boxText() == "Font size 26", boxText())
@@ -710,7 +710,7 @@ do
     plugin = newPlugin(nil, book)
     down(LEFT, 1000); slide(LEFT, 1000 - PAN_THRESHOLD - 1)
     check("no jump when the slide is recognized", boxText() == "Font size 22.5", boxText())
-    slide(LEFT, 1000 - PAN_THRESHOLD - 1 - FULL / 30 * 2); lift(); advance(0)
+    slide(LEFT, 1000 - PAN_THRESHOLD - 1 - FULL / 32 * 2); lift(); advance(0)
     check("two steps up is 24.5", table.concat(font_events, ",") == "SetFontSize 24.5", table.concat(font_events, ","))
 end
 do
@@ -730,25 +730,62 @@ do
     local book = rollingBook(20)
     font_events = {}
     plugin = newPlugin(nil, book)
-    down(LEFT, 1000); finger.y = 1000 - FULL / 30 * 3
+    down(LEFT, 1000); finger.y = 1000 - FULL / 32 * 3
     check("flick kept", flick() == true)
     advance(0)
     check("applied: 23", table.concat(font_events, ",") == "SetFontSize 23", table.concat(font_events, ","))
 end
 do
-    fresh("font size edge where there is no font size")
+    fresh("font size: the top of KOReader's range, and a size set beyond it")
+    settings.livelight = { left_edge = "font_size" }
+    local book = rollingBook(40)
+    font_events = {}
+    plugin = newPlugin(nil, book)
+    down(LEFT, 1300); slide(LEFT, 200); lift(); advance(0)
+    check("stops at 44, the largest of KOReader's sizes", table.concat(font_events, ",") == "SetFontSize 44", table.concat(font_events, ","))
+    book.font.configurable.font_size = 50
+    font_events = {}
+    down(LEFT, 1000); slide(LEFT, 1000 - PAN_THRESHOLD - 1)
+    check("a size beyond the range is shown as it is, without a jump", boxText() == "Font size 50", boxText())
+    slide(LEFT, 200); lift(); advance(0)
+    check("and cannot go higher", #font_events == 0, table.concat(font_events, ","))
+    font_events = {}
+    down(LEFT, 400); slide(LEFT, 400 + PAN_THRESHOLD + 1); slide(LEFT, 400 + PAN_THRESHOLD + 1 + FULL / 38 * 2); lift(); advance(0)
+    check("but comes down from it in whole steps", table.concat(font_events, ",") == "SetFontSize 48", table.concat(font_events, ","))
+end
+do
+    fresh("font size follows KOReader's own list when it has been changed")
+    settings.livelight = { left_edge = "font_size" }
+    G_defaults = { readSetting = function(_, k) if k == "DCREREADER_CONFIG_FONT_SIZES" then return { 14, 18, 30 } end end }
+    local book = rollingBook(20)
+    font_events = {}
+    plugin = newPlugin(nil, book)
+    down(LEFT, 1300); slide(LEFT, 100); lift(); advance(0)
+    check("up to 30", table.concat(font_events, ",") == "SetFontSize 30", table.concat(font_events, ","))
+    font_events = {}
+    down(LEFT, 100); slide(LEFT, 1400); lift(); advance(0)
+    check("down to 14", table.concat(font_events, ",") == "SetFontSize 14", table.concat(font_events, ","))
+    G_defaults = nil
+end
+do
+    fresh("font size edge where there is no font size: still kept from the gesture manager")
     settings.livelight = { left_edge = "font_size" }
     plugin = newPlugin() -- file browser
     down(LEFT, 1000)
-    check("file browser: passed on to the gesture manager", slide(LEFT, 700) == false and lift() == false and #shown == 0)
+    check("file browser: pan and lift kept, nothing changes", slide(LEFT, 700) == true and lift() == true and #shown == 0 and #light_log == 0)
+    down(LEFT, 1000); finger.y = 700
+    check("a quick flick there is kept too", flick() == true and #shown == 0)
     plugin = newPlugin({}) -- a PDF: a document, but no reflowable text
     down(LEFT, 1000)
-    check("fixed-page document: passed on", slide(LEFT, 700) == false and lift() == false and #shown == 0)
+    check("fixed-page document: kept, nothing changes", slide(LEFT, 700) == true and lift() == true and #shown == 0)
+    down(MIDDLE, 1000)
+    check("the middle of the page is still left alone", slide(MIDDLE, 700) == false)
+    lift()
     plugin = newPlugin()
     local list = newList(W)
     menu_log = {}
     down(LEFT, 1000); list:slide(LEFT, 700)
-    check("full-screen list: left to the list", menu_log[1] == "pan" and #shown == 0)
+    check("full-screen list: the edge slide is kept, as for brightness", #menu_log == 0 and #shown == 0, table.concat(menu_log, ","))
     list:lift()
 end
 do

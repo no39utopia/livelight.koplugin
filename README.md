@@ -64,8 +64,8 @@ Top menu → gear icon → Taps and gestures → LiveLight:
 
 ### Font size
 
-- Works in books KOReader lays out itself (EPUB, FB2, HTML, TXT and the like). PDFs, comics and other fixed-page documents have no font size, so there, and in the file browser, a Font size edge acts as Off.
-- Each step is one font size; about 70% of the screen height covers 30 sizes. Sizes go from 12 to 72 (a book already outside that keeps its size as the end of the range).
+- Works in books KOReader lays out itself (EPUB, FB2, HTML, TXT and the like). PDFs, comics and other fixed-page documents have no font size. There, in the file browser and in full-screen lists, a slide on a Font size edge does nothing. It still takes priority over KOReader's own edge swipes, so whatever you set for that edge in the gesture manager never fires.
+- The range is KOReader's own list of font sizes, the one its font size buttons offer: 12 to 44 unless you've changed `DCREREADER_CONFIG_FONT_SIZES` in its advanced settings. About 70% of the screen height covers the whole range, one point per step. A size you've set beyond the list with the fine-tune buttons is kept as the end of the range.
 - Laying a book out again takes a moment, so the size is applied once, when you lift your finger, not at every step. The preview box shows what you will get while you slide.
 
 ![Settings](images/settings.jpg)

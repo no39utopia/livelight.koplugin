@@ -75,12 +75,11 @@ local HIDE_AFTER = 1
 -- A slide whose lift is never reported (a second finger joined, or the screen
 -- underneath changed) is wound up after this long without news of it.
 local GIVE_UP_AFTER = 5
--- Font sizes a slide can reach, in KOReader's own units (the ones its font size
--- setting shows). A size already outside them is kept as an end of the range.
-local FONT_MIN, FONT_MAX = 12, 72
--- How many font sizes the full finger travel covers: fewer than the range
--- holds, so that each size is a comfortable distance apart.
-local FONT_TRAVEL_STEPS = 30
+-- KOReader's own list of font sizes, the one its font size buttons offer (and
+-- that can be changed in its advanced settings). A slide covers the range from
+-- the smallest to the largest of them; this is the list as KOReader ships it,
+-- for when it cannot be read.
+local FONT_SIZES = { 12, 16, 20, 22, 24, 26, 28, 30, 34, 38, 44 }
 -- What the font size preview shows, in the book's font.
 local SAMPLE_TEXT = "Aa"
 
@@ -184,13 +183,32 @@ local function bookFace(ui)
     end
 end
 
+-- The smallest and largest of KOReader's font sizes, in its own units.
+local function fontSizeRange()
+    local sizes
+    if G_defaults then
+        pcall(function() sizes = G_defaults:readSetting("DCREREADER_CONFIG_FONT_SIZES") end)
+    end
+    if type(sizes) ~= "table" or #sizes == 0 then sizes = FONT_SIZES end
+    local min, max = math.huge, -math.huge
+    for _, size in ipairs(sizes) do
+        if type(size) == "number" then
+            min, max = math.min(min, size), math.max(max, size)
+        end
+    end
+    if min > max then return FONT_SIZES[1], FONT_SIZES[#FONT_SIZES] end
+    return min, max
+end
+
 local font_size = {
     target = function(ui) return ui end,
     range = function(ui)
+        local min, max = fontSizeRange()
+        -- A size set outside the range (with the fine-tune buttons) is kept as
+        -- an end of it, so that the slide does not jump the moment it starts.
         local size = fontSizeOf(ui)
-        return math.min(FONT_MIN, size), math.max(FONT_MAX, size)
+        return math.min(min, size), math.max(max, size)
     end,
-    travel_steps = FONT_TRAVEL_STEPS,
     get = fontSizeOf,
     name = _("Font size"),
     value = function(ui, size) return formatFontSize(size) end,
@@ -210,6 +228,16 @@ local font_size = {
     end,
 }
 
+-- A slide that is kept and changes nothing.
+local nothing = {
+    target = function() end,
+    range = function() return 0, 0 end,
+    travel_steps = 1,
+    get = function() return 0 end,
+    value = function() return "" end,
+    done = function() end,
+}
+
 -- What a touch starting at pos controls, if anything. ui is the reader the
 -- touch reached, or nil outside one (the file browser, a full-screen list).
 local function controlAt(pos, ui)
@@ -223,8 +251,12 @@ local function controlAt(pos, ui)
         return brightness
     elseif choice == "warmth" and Device:hasNaturalLight() then
         return warmth
-    elseif choice == "font_size" and ui and ui.document and ui.rolling and ui.font then
-        return font_size
+    elseif choice == "font_size" then
+        if ui and ui.document and ui.rolling and ui.font then return font_size end
+        -- No font size here (the file browser, a PDF, a list): the edge is
+        -- still kept, so a swipe on it never sets off what the gesture
+        -- manager has there. It just does nothing.
+        return nothing
     end
 end
 
@@ -361,7 +393,7 @@ local function hideBox()
 end
 
 local function drawBox()
-    if not (box_spec and settings()[box_spec.show_key]) then return end
+    if not (box_spec and box_spec.show_key and settings()[box_spec.show_key]) then return end
     UIManager:unschedule(hideBox)
     if box and box.name ~= box_spec.name then
         -- Left over from a slide on the other edge a moment ago.
@@ -430,7 +462,7 @@ local function begin(key, control, ui, y)
         widest = control.widest and control.widest(target) or control.value(target, max),
         level = level,
     }
-    if control.sample and settings()[control.show_key] then
+    if control.sample and control.show_key and settings()[control.show_key] then
         box_spec.sample_face = control.sample(target)
         box_spec.sample_max = max
     end
@@ -564,7 +596,8 @@ if not Menu._livelight_wrapped then
     end
 
     -- No reader is passed on from a list: a list over a book (its table of
-    -- contents, say) is no place to change the book's font size.
+    -- contents, say) is no place to change the book's font size, so there a
+    -- font size edge does nothing.
     local menuOnPan = Menu.onPan
     function Menu:onPan(arg, ges)
         if fillsScreen(self) and not ges.mousewheel_direction and ges.start_pos and onPan(ges) then
@@ -727,7 +760,7 @@ local function edgeMenuItem(key, label)
                 end
             end
         end,
-        help_text = _("Font size works in books whose text KOReader lays out itself, such as EPUBs; elsewhere it counts as Off. Off leaves this edge to whatever is set in the gesture manager."),
+        help_text = _("Font size works in books whose text KOReader lays out itself, such as EPUBs. It goes from the smallest to the largest of KOReader's font sizes. Elsewhere the edge does nothing, but still takes priority over the gesture manager. Off leaves this edge to whatever is set in the gesture manager."),
         enabled_func = function() return settings().enabled end,
         sub_item_table = choices,
     }
