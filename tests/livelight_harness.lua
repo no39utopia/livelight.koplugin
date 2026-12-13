@@ -785,25 +785,35 @@ do
     G_defaults = nil
 end
 do
-    fresh("font size edge where there is no font size: still kept from the gesture manager")
-    settings.livelight = { left_edge = "font_size" }
+    fresh("font size edge where there is no font size: left to the gesture manager")
+    settings.livelight = { left_edge = "font_size", right_edge = "font_size" }
     plugin = newPlugin() -- file browser
     down(LEFT, 1000)
-    check("file browser: pan and lift kept, nothing changes", slide(LEFT, 700) == true and lift() == true and #shown == 0 and #light_log == 0)
+    check("file browser: pan and lift passed on", slide(LEFT, 700) == false and lift() == false and #shown == 0 and #light_log == 0)
     down(LEFT, 1000); finger.y = 700
-    check("a quick flick there is kept too", flick() == true and #shown == 0)
+    check("a quick flick there is passed on too", flick() == false and #shown == 0)
     plugin = newPlugin({}) -- a PDF: a document, but no reflowable text
-    down(LEFT, 1000)
-    check("fixed-page document: kept, nothing changes", slide(LEFT, 700) == true and lift() == true and #shown == 0)
-    down(MIDDLE, 1000)
-    check("the middle of the page is still left alone", slide(MIDDLE, 700) == false)
-    lift()
+    down(RIGHT, 1000)
+    check("PDF: right edge pan passed on, so a gesture bound there still works", slide(RIGHT, 700) == false and #shown == 0)
+    check("its closing swipe goes to the gesture manager", flick() == false)
+    down(RIGHT, 1000); slide(RIGHT, 900)
+    check("pan release passed on", lift() == false)
+    down(RIGHT, 1000); finger.y = 600
+    check("a quick flick in a PDF is passed on", flick() == false and #shown == 0)
     plugin = newPlugin()
     local list = newList(W)
     menu_log = {}
     down(LEFT, 1000); list:slide(LEFT, 700)
-    check("full-screen list: the edge slide is kept, as for brightness", #menu_log == 0 and #shown == 0, table.concat(menu_log, ","))
+    check("full-screen list: the slide goes to the list", menu_log[1] == "pan" and #shown == 0, table.concat(menu_log, ","))
     list:lift()
+end
+do
+    fresh("brightness still works in a PDF when the other edge is font size")
+    settings.livelight = { left_edge = "brightness", right_edge = "font_size" }
+    plugin = newPlugin({})
+    down(LEFT, 1000)
+    check("left edge kept and live", slide(LEFT, 700) == true and powerd.fl_intensity > 40)
+    lift()
 end
 do
     fresh("brightness on one edge, font size on the other, in the same book")
@@ -942,11 +952,18 @@ do
     check("no event", #font_events == 0, events())
 end
 do
-    fresh("layout settings where there is no book: the edge is kept, nothing changes")
-    settings.livelight = { top_edge = "line_spacing" }
+    fresh("layout settings where there is no book: left to the gesture manager")
+    settings.livelight = { top_edge = "line_spacing", bottom_edge = "word_spacing", left_edge = "font_weight" }
     plugin = newPlugin()
     down(200, TOP)
-    check("file browser: kept", slide(800, TOP) == true and lift() == true and #shown == 0 and #light_log == 0)
+    check("file browser, top edge: passed on", slide(800, TOP) == false and lift() == false and #shown == 0 and #light_log == 0)
+    plugin = newPlugin({})
+    down(200, BOTTOM)
+    check("PDF, bottom edge: passed on", slide(800, BOTTOM) == false and lift() == false and #shown == 0)
+    down(200, BOTTOM); finger.x = 800
+    check("PDF, bottom edge flick: passed on", flick() == false)
+    down(LEFT, 1000)
+    check("PDF, left edge: passed on", slide(LEFT, 600) == false and lift() == false)
 end
 do
     fresh("level box turned off hides the layout settings' box too")

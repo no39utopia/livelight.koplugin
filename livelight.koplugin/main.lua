@@ -401,16 +401,6 @@ local word_spacing = makeBookControl{
     end,
 }
 
--- A slide that is kept and changes nothing.
-local nothing = {
-    target = function() end,
-    range = function() return 0, 0 end,
-    travel_steps = 1,
-    get = function() return 0 end,
-    value = function() return "" end,
-    done = function() end,
-}
-
 -- The controls that change a book's layout, by setting name.
 local BOOK_CONTROLS = {
     font_size = font_size,
@@ -440,19 +430,19 @@ end
 local function controlAt(pos, vertical, ui)
     local edge = edgeAt(pos, vertical)
     if not edge then return end
-    -- An edge that is off returns nothing, so its touches are passed on to
-    -- whatever the gesture manager has there.
+    -- An edge that is off, or whose control has nothing to change here,
+    -- returns nothing, so its touches are passed on untouched to whatever the
+    -- gesture manager has there.
     local choice = settings()[edge]
     if choice == "brightness" then
         return brightness
     elseif choice == "warmth" and Device:hasNaturalLight() then
         return warmth
-    elseif BOOK_CONTROLS[choice] then
-        if ui and ui.document and ui.rolling and ui.font then return BOOK_CONTROLS[choice] end
-        -- Nothing of the kind here (the file browser, a PDF, a list): the
-        -- edge is still kept, so a swipe on it never sets off what the
-        -- gesture manager has there. It just does nothing.
-        return nothing
+    elseif BOOK_CONTROLS[choice] and ui and ui.document and ui.rolling and ui.font then
+        -- Only in a book whose text KOReader lays out itself. In a PDF, a
+        -- comic, the file browser or a list there is no font size or
+        -- spacing to change, so the swipe is left to the gesture manager.
+        return BOOK_CONTROLS[choice]
     end
 end
 
@@ -816,7 +806,7 @@ if not Menu._livelight_wrapped then
 
     -- No reader is passed on from a list: a list over a book (its table of
     -- contents, say) is no place to change the book's font size, so there a
-    -- font size edge does nothing.
+    -- font size edge leaves the slide to the list.
     local menuOnPan = Menu.onPan
     function Menu:onPan(arg, ges)
         if fillsScreen(self) and not ges.mousewheel_direction and ges.start_pos and onPan(ges) then
@@ -963,7 +953,7 @@ local function edgeChoice(key)
     return choice
 end
 
-local BOOK_HELP = _("Font size, line spacing, font weight and word spacing work in books whose text KOReader lays out itself, such as EPUBs, and go through the same values as KOReader's own buttons for them. The book takes the new value when you lift your finger. Elsewhere the edge does nothing, but still takes priority over the gesture manager. Off leaves this edge to whatever is set in the gesture manager.")
+local BOOK_HELP = _("Font size, line spacing, font weight and word spacing work in books whose text KOReader lays out itself, such as EPUBs, and go through the same values as KOReader's own buttons for them. The book takes the new value when you lift your finger. Elsewhere (PDFs, comics, the file browser), and when set to Off, the edge is left to whatever is set in the gesture manager.")
 local SIDE_HELP = _("Slide up for more, down for less.") .. " " .. BOOK_HELP
 local TOP_BOTTOM_HELP = _("Slide right for more, left for less. Sliding down from the top or up from the bottom still opens KOReader's menus.") .. " " .. BOOK_HELP
 

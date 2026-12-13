@@ -75,11 +75,11 @@ These step through the same values as KOReader's own buttons for them:
 - **Font weight**: −1, −½, 0, +½, +1, +1½, +3.
 - **Word spacing**: small, medium, large (KOReader's `DCREREADER_CONFIG_WORD_SPACING_*` settings).
 
-If a book is set to a value between those (with the fine-tune controls), that value is kept as one more step, so the slide starts from it without a jump. As with font size, the box shows the value while you slide and the book takes it when you lift. They work in the same books as font size, and elsewhere the edge does nothing but still keeps your gesture-manager swipe from firing.
+If a book is set to a value between those (with the fine-tune controls), that value is kept as one more step, so the slide starts from it without a jump. As with font size, the box shows the value while you slide and the book takes it when you lift. They work in the same books as font size. Elsewhere the swipe is left to KOReader, as below.
 
 ### Font size
 
-- Works in books KOReader lays out itself (EPUB, FB2, HTML, TXT and the like). PDFs, comics and other fixed-page documents have no font size. There, in the file browser and in full-screen lists, a slide on a Font size edge does nothing. It still takes priority over KOReader's own edge swipes, so whatever you set for that edge in the gesture manager never fires.
+- Works in books KOReader lays out itself (EPUB, FB2, HTML, TXT and the like). PDFs, comics and other fixed-page documents have no font size. There, in the file browser and in full-screen lists, LiveLight leaves a Font size edge alone: whatever you set for that edge in KOReader's gesture manager works as if LiveLight were not there. The same goes for line spacing, font weight and word spacing. In a book where the setting does apply, LiveLight takes priority over the gesture manager on that edge, as it does for brightness.
 - The range is KOReader's own list of font sizes, the one its font size buttons offer: 12 to 44 unless you've changed `DCREREADER_CONFIG_FONT_SIZES` in its advanced settings. About 70% of the screen height covers the whole range, one point per step. A size you've set beyond the list with the fine-tune buttons is kept as the end of the range.
 - Laying a book out again takes a moment, so the size is applied once, when you lift your finger, not at every step. The preview box shows what you will get while you slide.
 
