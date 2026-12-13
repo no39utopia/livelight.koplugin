@@ -22,7 +22,8 @@ The top and bottom edges work the same way with a sideways slide: right for
 more, left for less. Any edge can be set to any control.
 
 An edge can also be set to change the font size of the book being read, or
-its line spacing, font weight or word spacing. A
+its line spacing, font weight or word spacing, or to walk back and forward
+through KOReader's location history with a popup beside the finger. A
 book has to be laid out again for every size, which is far too slow to do on
 every step, so while the finger moves only the box changes: it shows the size
 and, if wanted, a sample of the book's own font at that size. The new size is
@@ -44,15 +45,18 @@ local Geom = require("ui/geometry")
 local GestureRange = require("ui/gesturerange")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
 local HorizontalSpan = require("ui/widget/horizontalspan")
+local ImageWidget = require("ui/widget/imagewidget")
 local LeftContainer = require("ui/widget/container/leftcontainer")
 local Math = require("optmath")
 local Menu = require("ui/widget/menu")
 local Size = require("ui/size")
+local TextBoxWidget = require("ui/widget/textboxwidget")
 local TextWidget = require("ui/widget/textwidget")
 local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
+local T = require("ffi/util").template
 local _ = require("gettext")
 
 if not (Device:hasFrontlight() and Device:isTouchDevice()) then
@@ -97,6 +101,22 @@ local function settings()
     -- anyone has set there in the gesture manager changes unless asked.
     if stored.top_edge == nil then stored.top_edge = "off" end
     if stored.bottom_edge == nil then stored.bottom_edge = "off" end
+    -- Back and forward through the location history.
+    local location_defaults = {
+        reverse_location = false,
+        show_location_tip = true,
+        loc_show_page = true,
+        loc_show_chapter = true,
+        loc_show_bookmark = false,
+        loc_show_text = true,
+        loc_show_thumbnail = false,
+        loc_thumbnail_size = "medium",
+        loc_slant = false,
+        loc_slant_angle = 45,
+    }
+    for key, value in pairs(location_defaults) do
+        if stored[key] == nil then stored[key] = value end
+    end
     -- What each edge does: "brightness", "warmth" or "off". Before these
     -- existed there was only a swap_sides switch, which they start out from.
     if stored.left_edge == nil then
@@ -401,6 +421,444 @@ local word_spacing = makeBookControl{
     end,
 }
 
+-- ── Location history ────────────────────────────────────────────────────────
+-- KOReader keeps a history of the places a book has been jumped from and to
+-- (following a link, a search result, the table of contents...), which its
+-- "Go back" and "Go forward" actions walk through one place at a time. A slide
+-- walks through it too, any number of places at once: each step is one place
+-- further back or forward, and on lift the book goes straight to the last one,
+-- with the history left exactly as that many "Go back" or "Go forward" actions
+-- would have left it. Nothing is laid out or drawn on the way, so a slide past
+-- ten places costs one page turn.
+
+-- How many words of text the popup shows from a location.
+local TIP_WORDS = 14
+-- Longest a line of the popup may be, in characters, before it is cut short.
+local TIP_LINE_CHARS = 90
+-- The popup's distance from the finger, so the finger does not cover it.
+local TIP_OFFSET = 50
+-- Thumbnail widths, as a share of the screen's width.
+local THUMBNAIL_SIZES = { small = 0.2, medium = 0.3, large = 0.42 }
+local THUMBNAIL_BATCH = "livelight"
+
+local function copyList(list)
+    local copy = {}
+    for i, v in ipairs(list or {}) do copy[i] = v end
+    return copy
+end
+
+local function sameLocation(ui, a, b)
+    if not (a and b) then return false end
+    if ui.rolling then return a.xpointer ~= nil and a.xpointer == b.xpointer end
+    return a[1] ~= nil and b[1] ~= nil and a[1].page == b[1].page
+end
+
+-- One "Go back" (ReaderLink:onGoBackLink), on copies of the history: the state
+-- it leaves, or nil if there is nowhere to go back to.
+local function stepBack(ui, state)
+    local back, fwd = copyList(state.back), copyList(state.fwd)
+    local saved = table.remove(back)
+    if saved then
+        local same_page = sameLocation(ui, saved, state.current)
+        if #fwd == 0 and not same_page then
+            table.insert(fwd, state.current)
+        end
+        if same_page then
+            table.insert(fwd, saved)
+            saved = table.remove(back)
+        end
+    end
+    if not saved then return end
+    table.insert(fwd, saved)
+    return { back = back, fwd = fwd, current = saved }
+end
+
+-- One "Go forward" (ReaderLink:onGoForwardLink), the same way.
+local function stepForward(ui, state)
+    local back, fwd = copyList(state.back), copyList(state.fwd)
+    local saved = table.remove(fwd)
+    if saved and sameLocation(ui, saved, state.current) then
+        table.insert(back, saved)
+        saved = table.remove(fwd)
+    end
+    if not saved then return end
+    table.insert(back, saved)
+    return { back = back, fwd = fwd, current = saved }
+end
+
+local function hasHistory(ui)
+    local link = ui and ui.document and ui.link
+    if not (link and link.location_stack and link.getCurrentLocation) then return false end
+    return #link.location_stack > 0 or #(link.forward_location_stack or {}) > 0
+end
+
+-- Every place a slide can reach, by how many steps away it is: negative back,
+-- positive forward, 0 where the book is now.
+local function locationStates(ui)
+    local link = ui.link
+    local states = {
+        [0] = {
+            back = copyList(link.location_stack),
+            fwd = copyList(link.forward_location_stack),
+            current = link:getCurrentLocation(),
+        },
+    }
+    local min, max = 0, 0
+    while true do
+        local state = stepBack(ui, states[min])
+        if not state then break end
+        min = min - 1
+        states[min] = state
+    end
+    while true do
+        local state = stepForward(ui, states[max])
+        if not state then break end
+        max = max + 1
+        states[max] = state
+    end
+    return states, min, max
+end
+
+-- Cut text to a length, on a whole character, with an ellipsis.
+local function shorten(text, chars)
+    text = tostring(text or ""):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+    if #text <= chars then return text end
+    local cut = chars
+    -- Back off to the start of a UTF-8 character.
+    while cut > 1 do
+        local byte = text:byte(cut + 1)
+        if not byte or byte < 0x80 or byte >= 0xC0 then break end
+        cut = cut - 1
+    end
+    return text:sub(1, cut):gsub(" $", "") .. "…"
+end
+
+local function locationPage(ui, location)
+    if ui.rolling then
+        return location.xpointer and ui.document:getPageFromXPointer(location.xpointer)
+    end
+    return location[1] and location[1].page
+end
+
+local function pageLine(ui, location, page)
+    local label
+    if ui.rolling and ui.pagemap and ui.pagemap:wantsPageLabels() and location.xpointer then
+        label = ui.pagemap:getXPointerPageLabel(location.xpointer, true)
+    end
+    if label then return T(_("Page %1"), label) end
+    local total = ui.document.getPageCount and ui.document:getPageCount()
+    if total then return T(_("Page %1 of %2"), page, total) end
+    return T(_("Page %1"), page)
+end
+
+local function chapterLine(ui, location, page)
+    if not ui.toc then return end
+    local where = ui.rolling and location.xpointer or page
+    local chapters = ui.toc.getFullTocTitleByPage and ui.toc:getFullTocTitleByPage(where)
+    if type(chapters) == "table" and #chapters > 0 then
+        return shorten(table.concat(chapters, " › "), TIP_LINE_CHARS)
+    end
+    local title = ui.toc:getTocTitleByPage(where)
+    if title and title ~= "" then return shorten(title, TIP_LINE_CHARS) end
+end
+
+-- The bookmark, highlight or note nearest the page, before or after it.
+local function bookmarkLine(ui, page)
+    local annotations = ui.annotation and ui.annotation.annotations
+    if not annotations or #annotations == 0 then return end
+    local nearest, distance
+    for _, item in ipairs(annotations) do
+        local item_page = item.pageno
+        if not item_page then
+            item_page = ui.rolling and ui.document:getPageFromXPointer(item.page) or item.page
+        end
+        if type(item_page) == "number" then
+            local d = math.abs(item_page - page)
+            if not distance or d < distance then
+                nearest, distance = item, d
+                nearest._livelight_page = item_page
+            end
+        end
+    end
+    if not nearest then return end
+    local text
+    if nearest.note and nearest.note ~= "" then
+        text = "✎ " .. nearest.note
+    elseif nearest.text and nearest.text ~= "" then
+        text = "“" .. nearest.text .. "”"
+    else
+        text = _("Bookmark")
+    end
+    return shorten(text, TIP_LINE_CHARS - 12) .. " " .. T(_("(p. %1)"), nearest._livelight_page)
+end
+
+-- The first words at the location: where a followed link was, for a place
+-- left by following one, or else the top of the page.
+local function textLine(ui, location, page)
+    local doc = ui.document
+    if ui.rolling then
+        local xp = location.marker_xpointer or location.xpointer
+        if not xp then return end
+        local stop = xp
+        for _ = 1, TIP_WORDS do
+            local next_end = doc:getNextVisibleWordEnd(stop)
+            if not next_end or next_end == stop then break end
+            stop = next_end
+        end
+        local text = doc:getTextFromXPointers(xp, stop)
+        if type(text) == "table" then text = text.text end
+        if text and text ~= "" then return shorten(text, TIP_LINE_CHARS) end
+        return
+    end
+    local lines = doc.getTextBoxes and doc:getTextBoxes(page)
+    if type(lines) ~= "table" then return end
+    local words = {}
+    for _, line in ipairs(lines) do
+        for _, box in ipairs(line) do
+            if box.word then table.insert(words, box.word) end
+            if #words >= TIP_WORDS then break end
+        end
+        if #words >= TIP_WORDS then break end
+    end
+    if #words > 0 then return shorten(table.concat(words, " "), TIP_LINE_CHARS) end
+end
+
+local function headerLine(level)
+    if level < 0 then return T(_("Back %1"), -level) end
+    if level > 0 then return T(_("Forward %1"), level) end
+    return _("Current location")
+end
+
+-- What the popup says about the place a number of steps away. Each line is
+-- worked out once per slide, and only if it is wanted; anything that fails
+-- (an old xpointer, a document without text) is left out.
+local function describe(target, level)
+    local cached = target.lines[level]
+    if cached then return cached end
+    local ui, location = target.ui, target.states[level].current
+    local s = settings()
+    local lines = { headerLine(level) }
+    local ok, page = pcall(locationPage, ui, location)
+    if not ok then page = nil end
+    local function add(wanted, fn)
+        if not (wanted and page) then return end
+        local fine, line = pcall(fn)
+        if fine and line and line ~= "" then table.insert(lines, line) end
+    end
+    add(s.loc_show_page, function() return pageLine(ui, location, page) end)
+    add(s.loc_show_chapter, function() return chapterLine(ui, location, page) end)
+    add(s.loc_show_bookmark, function() return bookmarkLine(ui, page) end)
+    add(s.loc_show_text, function() return textLine(ui, location, page) end)
+    target.lines[level] = lines
+    target.pages[level] = page
+    return lines
+end
+
+local requestRedraw -- set once the drawing code below exists
+
+-- A thumbnail of the page a number of steps away, from KOReader's own
+-- thumbnail maker (the one its page browser uses), if it has one ready. If
+-- not, one is asked for, and the popup is redrawn when it arrives.
+local function thumbnailFor(target, level)
+    local ui, page = target.ui, target.pages[level]
+    if not (page and ui.thumbnail and ui.thumbnail.getPageThumbnail) then return end
+    local width = math.floor(Screen:getWidth() * (THUMBNAIL_SIZES[settings().loc_thumbnail_size] or THUMBNAIL_SIZES.medium))
+    local height = math.floor(width * Screen:getHeight() / Screen:getWidth())
+    local key = page .. ":" .. width
+    if target.thumbs[key] == nil then
+        target.thumbs[key] = false -- asked for
+        pcall(function()
+            ui.thumbnail:getPageThumbnail(page, width, height, THUMBNAIL_BATCH, function(tile, _, delayed)
+                if not (tile and tile.bb) then return end
+                target.thumbs[key] = tile.bb
+                if delayed and requestRedraw then requestRedraw(target) end
+            end)
+        end)
+    end
+    return target.thumbs[key] or nil
+end
+
+local location = {
+    target = function(ui)
+        local states, min, max = locationStates(ui)
+        return { ui = ui, states = states, min = min, max = max, lines = {}, pages = {}, thumbs = {} }
+    end,
+    range = function(t) return t.min, t.max end,
+    travel_steps_for = function(t) return math.max(t.max - t.min, MIN_TRAVEL_STEPS) end,
+    get = function() return 0 end,
+    name = _("Location"),
+    value = function(t, level) return headerLine(level) end,
+    show_key = "show_location_tip",
+    tip = true,
+    -- Down or left is back, up or right is forward, unless reversed.
+    sign = function() return settings().reverse_location and -1 or 1 end,
+    hide_on_finish = true,
+    done = function(t, level)
+        if t.ui.thumbnail and t.ui.thumbnail.cancelPageThumbnailRequests then
+            pcall(t.ui.thumbnail.cancelPageThumbnailRequests, t.ui.thumbnail, THUMBNAIL_BATCH)
+        end
+        if level == 0 then return end
+        local state = t.states[level]
+        UIManager:nextTick(function()
+            local link = t.ui.link
+            link.location_stack = state.back
+            link.forward_location_stack = state.fwd
+            t.ui:handleEvent(Event:new("RestoreBookLocation", state.current))
+        end)
+    end,
+}
+
+-- ── Location popup ──────────────────────────────────────────────────────────
+-- A box that follows the finger: beside it on the side edges, above or below
+-- it on the top and bottom ones, where it can be drawn slanted. Like the level
+-- box it never takes input. It covers the page, so moving it means drawing the
+-- page again where it was, which the level box never needs.
+
+local LocationTip = WidgetContainer:extend{
+    is_tip = true,
+    toast = true,
+}
+
+function LocationTip:init()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+end
+
+local function freeRotated(self)
+    if self.rotated then
+        self.rotated:free()
+        self.rotated = nil
+    end
+end
+
+-- The popup turned by angle degrees, counterclockwise (rising to the right),
+-- into a buffer of its own: for each row, which span of it is the popup, so
+-- that drawing it leaves the page around the slanted box alone.
+local unpack = unpack or table.unpack -- luacheck: ignore
+
+local function rotate(frame, w, h, angle)
+    local src_type = Screen.bb and Screen.bb.getType and Screen.bb:getType() or Blitbuffer.TYPE_BB8
+    local src = Blitbuffer.new(w, h, src_type)
+    src:fill(Blitbuffer.COLOR_WHITE)
+    frame:paintTo(src, 0, 0)
+    local a = math.rad(angle)
+    local c, s = math.cos(a), math.sin(a)
+    -- Where the corners go: x' = x*c + y*s, y' = -x*s + y*c.
+    local xs = { 0, w * c, h * s, w * c + h * s }
+    local ys = { 0, -w * s, h * c, -w * s + h * c }
+    local min_x, max_x = math.min(unpack(xs)), math.max(unpack(xs))
+    local min_y, max_y = math.min(unpack(ys)), math.max(unpack(ys))
+    local rw, rh = math.ceil(max_x - min_x), math.ceil(max_y - min_y)
+    local dst = Blitbuffer.new(rw, rh, src_type)
+    dst:fill(Blitbuffer.COLOR_WHITE)
+    local spans = {}
+    for j = 0, rh - 1 do
+        local Y = j + min_y + 0.5
+        local first, last
+        for i = 0, rw - 1 do
+            local X = i + min_x + 0.5
+            local x = X * c - Y * s
+            local y = X * s + Y * c
+            if x >= 0 and x < w and y >= 0 and y < h then
+                dst:setPixel(i, j, src:getPixel(math.floor(x), math.floor(y)))
+                first = first or i
+                last = i
+            end
+        end
+        if first then spans[j] = { first, last } end
+    end
+    src:free()
+    return dst, spans, rw, rh
+end
+
+-- Build the popup from what it should say, and place it by the finger.
+function LocationTip:update(spec)
+    local content_key = table.concat(spec.lines, "\n") .. "|" .. tostring(spec.thumb) .. "|" .. tostring(spec.slant)
+    if content_key ~= self.content_key then
+        self.content_key = content_key
+        freeRotated(self)
+        local width_share = (spec.vertical and 0.55) or (spec.slant and 0.45) or 0.7
+        local text = TextBoxWidget:new{
+            text = table.concat(spec.lines, "\n"),
+            face = Font:getFace("x_smallinfofont"),
+            width = math.floor(Screen:getWidth() * width_share),
+        }
+        local content = text
+        if spec.thumb then
+            content = VerticalGroup:new{
+                align = "left",
+                FrameContainer:new{
+                    bordersize = Size.border.thin,
+                    margin = 0,
+                    padding = 0,
+                    ImageWidget:new{
+                        image = spec.thumb,
+                        image_disposable = false,
+                        original_in_nightmode = false,
+                    },
+                },
+                VerticalSpan:new{ width = Size.padding.default },
+                text,
+            }
+        end
+        self.frame = FrameContainer:new{
+            background = Blitbuffer.COLOR_WHITE,
+            bordersize = Size.border.window,
+            radius = Size.radius.window,
+            margin = 0,
+            padding = Size.padding.default,
+            content,
+        }
+        local size = self.frame:getSize()
+        self.w, self.h = size.w, size.h
+        if spec.slant then
+            local ok, dst, spans, rw, rh = pcall(rotate, self.frame, self.w, self.h, spec.slant)
+            if ok then
+                self.rotated, self.spans = dst, spans
+                self.w, self.h = rw, rh
+            end
+        end
+    end
+    -- Beside the finger, on the side away from the edge, and kept on screen.
+    local gap = Screen:scaleBySize(TIP_OFFSET)
+    local fx, fy = spec.finger.x, spec.finger.y
+    local x, y
+    if spec.edge == "left_edge" then
+        x, y = fx + gap, fy - self.h / 2
+    elseif spec.edge == "right_edge" then
+        x, y = fx - gap - self.w, fy - self.h / 2
+    elseif spec.edge == "top_edge" then
+        x, y = fx - self.w / 2, fy + gap
+    else
+        x, y = fx - self.w / 2, fy - gap - self.h
+    end
+    x = math.floor(math.max(0, math.min(x, Screen:getWidth() - self.w)))
+    y = math.floor(math.max(0, math.min(y, Screen:getHeight() - self.h)))
+    local old = self.rect
+    self.rect = Geom:new{ x = x, y = y, w = self.w, h = self.h }
+    local region = old and old:combine(self.rect) or self.rect
+    -- The page has to be drawn again under where the popup was.
+    UIManager:setDirty("all", function() return spec.thumb and "ui" or "fast", region end)
+end
+
+function LocationTip:paintTo(bb, x, y)
+    if not self.rect then return end
+    if self.rotated then
+        for j, span in pairs(self.spans) do
+            bb:blitFrom(self.rotated, x + self.rect.x + span[1], y + self.rect.y + j, span[1], j, span[2] - span[1] + 1, 1)
+        end
+    elseif self.frame then
+        self.frame:paintTo(bb, x + self.rect.x, y + self.rect.y)
+    end
+end
+
+function LocationTip:onCloseWidget()
+    freeRotated(self)
+    if self.rect then
+        local rect = self.rect
+        UIManager:setDirty(nil, function() return "ui", rect end)
+    end
+end
+
 -- The controls that change a book's layout, by setting name.
 local BOOK_CONTROLS = {
     font_size = font_size,
@@ -438,6 +896,10 @@ local function controlAt(pos, vertical, ui)
         return brightness
     elseif choice == "warmth" and Device:hasNaturalLight() then
         return warmth
+    elseif choice == "location" and hasHistory(ui) then
+        -- In any book, as long as there is somewhere to go back or forward
+        -- to; otherwise the swipe is left to the gesture manager.
+        return location, edge
     elseif BOOK_CONTROLS[choice] and ui and ui.document and ui.rolling and ui.font then
         -- Only in a book whose text KOReader lays out itself. In a PDF, a
         -- comic, the file browser or a list there is no font size or
@@ -581,10 +1043,33 @@ local function hideBox()
     end
 end
 
+local function drawTip()
+    if box and not box.is_tip then hideBox() end
+    local s = settings()
+    local target, level = box_spec.target, box_spec.level
+    local lines = describe(target, level)
+    local thumb = s.loc_show_thumbnail and thumbnailFor(target, level) or nil
+    local slant
+    if s.loc_slant and not box_spec.vertical then slant = tonumber(s.loc_slant_angle) or 45 end
+    if not box then
+        box = LocationTip:new{}
+        UIManager:show(box)
+    end
+    box:update{
+        lines = lines,
+        thumb = thumb,
+        slant = slant,
+        vertical = box_spec.vertical,
+        edge = box_spec.edge,
+        finger = box_spec.finger,
+    }
+end
+
 local function drawBox()
     if not (box_spec and box_spec.show_key and settings()[box_spec.show_key]) then return end
     UIManager:unschedule(hideBox)
-    if box and box.name ~= box_spec.name then
+    if box_spec.tip then return drawTip() end
+    if box and (box.is_tip or box.name ~= box_spec.name) then
         -- Left over from a slide on the other edge a moment ago.
         hideBox()
     end
@@ -625,28 +1110,35 @@ local function drawBoxSoon()
     drawBoxHeld()
 end
 
-local finish
-
-local function along(pos, vertical)
-    if vertical then return -pos.y end
-    return pos.x
+-- A thumbnail arrived: draw it, if the slide is still on the place it is for.
+requestRedraw = function(target)
+    if slide and box_spec and box_spec.target == target then drawBoxSoon() end
 end
 
-local function begin(key, control, ui, vertical, pos)
+local finish
+
+local function along(pos, vertical, sign)
+    local p = vertical and -pos.y or pos.x
+    return p * (sign or 1)
+end
+
+local function begin(key, control, ui, vertical, pos, edge)
     local target = control.target(ui)
     local min, max = control.range(target)
     local level = control.get(target)
+    local sign = control.sign and control.sign() or 1
     slide = {
         key = key,
         control = control,
         target = target,
         vertical = vertical,
+        sign = sign,
         min = min,
         max = max,
         start = level,
         -- Measured from here rather than from where the finger landed, so the
         -- light does not jump by the distance it took to be seen as a slide.
-        anchor = along(pos, vertical),
+        anchor = along(pos, vertical, sign),
         level = level,
     }
     box_spec = {
@@ -657,6 +1149,13 @@ local function begin(key, control, ui, vertical, pos)
         widest = control.widest and control.widest(target) or control.value(target, max),
         level = level,
     }
+    if control.tip then
+        box_spec.tip = true
+        box_spec.target = target
+        box_spec.edge = edge
+        box_spec.vertical = vertical
+        box_spec.finger = { x = pos.x, y = pos.y }
+    end
     if control.sample and control.show_key and settings()[control.show_key] then
         box_spec.sample_face = control.sample(target)
         box_spec.sample_max = max
@@ -671,7 +1170,7 @@ local function moveTo(pos)
         or (slide.max - slide.min)
     local length = slide.vertical and Screen:getHeight() or Screen:getWidth()
     local step = length * FULL_RANGE_TRAVEL / steps
-    local p = along(pos, slide.vertical)
+    local p = along(pos, slide.vertical, slide.sign)
     -- Whole steps away from where it started, which need not be a whole number
     -- itself (a font size can be 22.5).
     local level = slide.start + Math.round((p - slide.anchor) / step)
@@ -683,6 +1182,14 @@ local function moveTo(pos)
     elseif level < slide.min then
         level = slide.min
         slide.anchor = p - (level - slide.start) * step
+    end
+    if box_spec.finger then
+        -- The popup follows the finger, whether or not the place changes.
+        box_spec.finger = { x = pos.x, y = pos.y }
+        if level == slide.level then
+            drawBoxSoon()
+            return
+        end
     end
     if level == slide.level then return end
     slide.level = level
@@ -715,6 +1222,12 @@ finish = function()
 end
 
 local function abandon()
+    if slide and slide.control.tip then
+        local ui = slide.target.ui
+        if ui.thumbnail and ui.thumbnail.cancelPageThumbnailRequests then
+            pcall(ui.thumbnail.cancelPageThumbnailRequests, ui.thumbnail, THUMBNAIL_BATCH)
+        end
+    end
     slide, passed_on = nil, nil
     UIManager:unschedule(finish)
     UIManager:unschedule(releaseDraw)
@@ -740,7 +1253,7 @@ local function onPan(ges, ui)
     if not slide then
         if passed_on == key then return false end
         local vertical = math.abs(ges.relative.y) >= math.abs(ges.relative.x)
-        local control = controlAt(ges.start_pos, vertical, ui)
+        local control, edge = controlAt(ges.start_pos, vertical, ui)
         if not control then
             -- Not on an edge, or not heading along it (sideways off a side
             -- edge is a page turn, and down off the top opens the menu):
@@ -748,7 +1261,7 @@ local function onPan(ges, ui)
             passed_on = key
             return false
         end
-        begin(key, control, ui, vertical, ges.pos)
+        begin(key, control, ui, vertical, ges.pos, edge)
     end
     moveTo(ges.pos)
     UIManager:unschedule(finish)
@@ -784,9 +1297,9 @@ local function onSwipe(ges, ui)
     else
         return false
     end
-    local control = controlAt(ges.pos, vertical, ui)
+    local control, edge = controlAt(ges.pos, vertical, ui)
     if not control then return false end
-    begin(touchKey(ges.pos), control, ui, vertical, ges.pos)
+    begin(touchKey(ges.pos), control, ui, vertical, ges.pos, edge)
     moveTo(ges.end_pos)
     finish()
     return true
@@ -942,6 +1455,7 @@ local EDGE_CHOICES = {
     { value = "line_spacing", text = _("Line spacing") },
     { value = "font_weight", text = _("Font weight") },
     { value = "word_spacing", text = _("Word spacing") },
+    { value = "location", text = _("Back/forward") },
     { value = "off", text = _("Off") },
 }
 
@@ -954,8 +1468,9 @@ local function edgeChoice(key)
 end
 
 local BOOK_HELP = _("Font size, line spacing, font weight and word spacing work in books whose text KOReader lays out itself, such as EPUBs, and go through the same values as KOReader's own buttons for them. The book takes the new value when you lift your finger. Elsewhere (PDFs, comics, the file browser), and when set to Off, the edge is left to whatever is set in the gesture manager.")
-local SIDE_HELP = _("Slide up for more, down for less.") .. " " .. BOOK_HELP
-local TOP_BOTTOM_HELP = _("Slide right for more, left for less. Sliding down from the top or up from the bottom still opens KOReader's menus.") .. " " .. BOOK_HELP
+local LOCATION_HELP = _("Back/forward walks through KOReader's location history (the places you jumped from and to by following links, searching or using the table of contents), as many places as you slide. The book goes to the last one when you lift your finger. With no history, the edge is left to the gesture manager.")
+local SIDE_HELP = _("Slide up for more, down for less. For Back/forward, down is back and up is forward.") .. " " .. BOOK_HELP .. "\n\n" .. LOCATION_HELP
+local TOP_BOTTOM_HELP = _("Slide right for more, left for less. For Back/forward, left is back and right is forward. Sliding down from the top or up from the bottom still opens KOReader's menus.") .. " " .. BOOK_HELP .. "\n\n" .. LOCATION_HELP
 
 -- One menu line per edge, showing its current choice, that opens a short
 -- list to pick from.
@@ -986,6 +1501,79 @@ local function edgeMenuItem(key, label, help)
     }
 end
 
+local function toggleItem(text, key, help, enabled_key)
+    return {
+        text = text,
+        help_text = help,
+        enabled_func = function()
+            return settings().enabled and (not enabled_key or settings()[enabled_key])
+        end,
+        checked_func = function() return settings()[key] end,
+        callback = function() saveSetting(key, not settings()[key]) end,
+        keep_menu_open = true,
+    }
+end
+
+local function radioItem(text, key, choices, enabled_key)
+    local sub = {}
+    for _, choice in ipairs(choices) do
+        table.insert(sub, {
+            text = choice.text,
+            radio = true,
+            keep_menu_open = true,
+            checked_func = function() return settings()[key] == choice.value end,
+            callback = function() saveSetting(key, choice.value) end,
+        })
+    end
+    return {
+        text_func = function()
+            for _, choice in ipairs(choices) do
+                if settings()[key] == choice.value then return text .. ": " .. choice.text end
+            end
+            return text
+        end,
+        enabled_func = function()
+            return settings().enabled and (not enabled_key or settings()[enabled_key])
+        end,
+        sub_item_table = sub,
+    }
+end
+
+local function locationMenu()
+    return {
+        text = _("Back/forward settings"),
+        enabled_func = function() return settings().enabled end,
+        sub_item_table = {
+            toggleItem(_("Reverse direction"), "reverse_location",
+                _("By default, down or left goes back and up or right goes forward. This swaps them, on every edge set to Back/forward.")),
+            toggleItem(_("Show popup while sliding"), "show_location_tip",
+                _("A box beside your finger about the place you would go to, changing with every step.")),
+            toggleItem(_("Page number"), "loc_show_page", nil, "show_location_tip"),
+            toggleItem(_("Chapter"), "loc_show_chapter",
+                _("Where the place is in the table of contents, from the top level down."), "show_location_tip"),
+            toggleItem(_("Nearest bookmark or note"), "loc_show_bookmark",
+                _("The bookmark, highlight or note closest to the place, with its page."), "show_location_tip"),
+            toggleItem(_("Text at the location"), "loc_show_text",
+                _("The first words there: where the link was, for a place you left by following a link, or else the top of the page."), "show_location_tip"),
+            toggleItem(_("Page thumbnail"), "loc_show_thumbnail",
+                _("A small picture of the page, made by KOReader's page browser. The first time a page is shown it may take a moment to appear."), "show_location_tip"),
+            radioItem(_("Thumbnail size"), "loc_thumbnail_size", {
+                { value = "small", text = _("Small") },
+                { value = "medium", text = _("Medium") },
+                { value = "large", text = _("Large") },
+            }, "loc_show_thumbnail"),
+            toggleItem(_("Slant on top/bottom edges"), "loc_slant",
+                _("On the top and bottom edges, draw the popup at an angle, rising to the right, so it takes less room beside your finger."), "show_location_tip"),
+            radioItem(_("Slant angle"), "loc_slant_angle", {
+                { value = 30, text = "30°" },
+                { value = 45, text = "45°" },
+                { value = 60, text = "60°" },
+                { value = 90, text = "90°" },
+            }, "loc_slant"),
+        },
+    }
+end
+
 function LiveLight:addToMainMenu(menu_items)
     menu_items.livelight = {
         text = _("LiveLight"),
@@ -993,7 +1581,7 @@ function LiveLight:addToMainMenu(menu_items)
         sub_item_table = {
             {
                 text = _("Enable LiveLight"),
-                help_text = _("Slide a finger up or down the left edge for brightness, or the right edge for warmth. Each edge, the top and bottom ones included, can be set below to brightness, warmth, font size, line spacing, font weight or word spacing. The light follows your finger as it moves. When this is off, the edges go back to whatever is set in the gesture manager."),
+                help_text = _("Slide a finger up or down the left edge for brightness, or the right edge for warmth. Each edge, the top and bottom ones included, can be set below to brightness, warmth, font size, line spacing, font weight, word spacing or back/forward through the location history. The light follows your finger as it moves. When this is off, the edges go back to whatever is set in the gesture manager."),
                 checked_func = function() return settings().enabled end,
                 callback = function() saveSetting("enabled", not settings().enabled) end,
             },
@@ -1015,6 +1603,7 @@ function LiveLight:addToMainMenu(menu_items)
                 checked_func = function() return settings().show_font_preview end,
                 callback = function() saveSetting("show_font_preview", not settings().show_font_preview) end,
             },
+            locationMenu(),
         },
     }
 end

@@ -5,7 +5,8 @@ A KOReader plugin that makes the brightness and warmth edge swipes behave the wa
 - Slide up or down the **left edge** of the screen for brightness.
 - Slide up or down the **right edge** for warmth.
 - The **top and bottom edges** work the same way with a sideways slide: right for more, left for less. They're off until you set them.
-- Prefer them the other way round, or want one edge left for something else? Each of the four edges can be set to brightness, warmth, font size, line spacing, font weight, word spacing or off.
+- Prefer them the other way round, or want one edge left for something else? Each of the four edges can be set to brightness, warmth, font size, line spacing, font weight, word spacing, back/forward or off.
+- Set an edge to **back/forward** to slide through KOReader's location history (the places you jumped from and to). A popup beside your finger shows where each step would take you.
 - Set an edge to **font size** and slide to make a book's text bigger or smaller. A preview box shows the size and a sample of the book's font at that size, changing with every step; the book takes the new size when you lift your finger.
 - A small box shows the level as you go.
 
@@ -62,6 +63,7 @@ Top menu → gear icon → Taps and gestures → LiveLight:
 - **Show level while sliding**: show or hide the box with the number (for brightness, warmth, line spacing, font weight and word spacing).
 - **Left edge**, **Right edge**, **Top edge** and **Bottom edge**: what each edge does. Choose **Brightness**, **Warmth**, **Font size**, **Line spacing**, **Font weight**, **Word spacing** or **Off**. An edge set to Off goes back to whatever you've set for it in KOReader's own gesture settings.
 - **Show font size preview**: show or hide the box with the font size and a sample of the book's font while sliding on a Font size edge.
+- **Back/forward settings**: direction, what the popup shows, page thumbnails and their size, and slanted text on the top and bottom edges (see below).
 
 ### Top and bottom edges
 
@@ -76,6 +78,28 @@ These step through the same values as KOReader's own buttons for them:
 - **Word spacing**: small, medium, large (KOReader's `DCREREADER_CONFIG_WORD_SPACING_*` settings).
 
 If a book is set to a value between those (with the fine-tune controls), that value is kept as one more step, so the slide starts from it without a jump. As with font size, the box shows the value while you slide and the book takes it when you lift. They work in the same books as font size. Elsewhere the swipe is left to KOReader, as below.
+
+### Back/forward
+
+KOReader remembers the places you jump from and to: following a link, a search result, the table of contents, a bookmark. Its Go back and Go forward actions walk through them one at a time. A slide on a Back/forward edge walks through them as far as you like:
+
+- On the left and right edges, **down goes back and up goes forward**. On the top and bottom edges, **left goes back and right goes forward**. **Reverse direction** swaps both.
+- Each step is one place. The book goes straight to the last one when you lift your finger, so sliding back five places turns the page once. Afterwards the history is exactly as five presses of Go back would have left it, so KOReader's own Go back and Go forward carry on from there.
+- With no history to walk (or outside a book), the edge is left to whatever is set in KOReader's gesture manager.
+
+While you slide, a popup beside your finger shows where you would land: "Back 2", "Forward 1" or "Current location", then whichever of these you've turned on:
+
+| Line | Default | Shows |
+|---|---|---|
+| Page number | on | "Page 40 of 300", or the publisher's page label if the book has them |
+| Chapter | on | Where the place is in the table of contents, from the top level down |
+| Nearest bookmark or note | off | The closest bookmark, highlight or note, with its page |
+| Text at the location | on | The first words there. For a place you left by following a link, the words where that link was; otherwise the top of the page |
+| Page thumbnail | off | A small picture of the page, from KOReader's page browser. **Thumbnail size**: small, medium or large |
+
+**Slant on top/bottom edges** draws the popup at an angle (30°, 45°, 60° or 90°, rising to the right), so it takes less room beside a finger moving sideways. **Show popup while sliding** turns the popup off altogether.
+
+The popup moves with your finger, so the page under it is drawn again as it goes. Thumbnails are made in the background the first time a page is shown and appear a moment later.
 
 ### Font size
 
