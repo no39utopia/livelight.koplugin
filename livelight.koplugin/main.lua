@@ -59,7 +59,9 @@ local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local T = require("ffi/util").template
 local _ = require("gettext")
 
-if not (Device:hasFrontlight() and Device:isTouchDevice()) then
+-- A device without a frontlight (desktop KOReader, for one) still gets the
+-- other controls: font size, spacing, weight and back/forward.
+if not Device:isTouchDevice() then
     return { disabled = true }
 end
 
@@ -914,9 +916,9 @@ local function controlAt(pos, vertical, ui)
     -- returns nothing, so its touches are passed on untouched to whatever the
     -- gesture manager has there.
     local choice = settings()[edge]
-    if choice == "brightness" then
+    if choice == "brightness" and Device:hasFrontlight() then
         return brightness
-    elseif choice == "warmth" and Device:hasNaturalLight() then
+    elseif choice == "warmth" and Device:hasFrontlight() and Device:hasNaturalLight() then
         return warmth
     elseif choice == "location" and hasHistory(ui) then
         -- In any book, as long as there is somewhere to go back or forward
@@ -1463,8 +1465,8 @@ function LiveLight:onSuspend()
 end
 
 local EDGE_CHOICES = {
-    { value = "brightness", text = _("Brightness") },
-    { value = "warmth", text = _("Warmth"), needs_warmth = true },
+    { value = "brightness", text = _("Brightness"), needs_light = true },
+    { value = "warmth", text = _("Warmth"), needs_light = true, needs_warmth = true },
     { value = "font_size", text = _("Font size") },
     { value = "line_spacing", text = _("Line spacing") },
     { value = "font_weight", text = _("Font weight") },
@@ -1477,6 +1479,7 @@ local EDGE_CHOICES = {
 -- there is no warmth to change.
 local function edgeChoice(key)
     local choice = settings()[key]
+    if (choice == "brightness" or choice == "warmth") and not Device:hasFrontlight() then return "off" end
     if choice == "warmth" and not Device:hasNaturalLight() then return "off" end
     return choice
 end
@@ -1491,7 +1494,8 @@ local TOP_BOTTOM_HELP = _("Slide right for more, left for less. For Back/forward
 local function edgeMenuItem(key, label, help)
     local choices = {}
     for _, choice in ipairs(EDGE_CHOICES) do
-        if not choice.needs_warmth or Device:hasNaturalLight() then
+        if (not choice.needs_warmth or Device:hasNaturalLight())
+            and (not choice.needs_light or Device:hasFrontlight()) then
             table.insert(choices, {
                 text = choice.text,
                 radio = true,

@@ -16,6 +16,7 @@ G_reader_settings = {
 }
 
 local has_warmth = true
+local has_light = true
 local powerd = {
     fl_min = 0, fl_max = 100, fl_intensity = 40, is_fl_on = true,
     fl_warmth_min = 0, fl_warmth_max = 10, fl_warmth = 50, warmth_scale = 10,
@@ -88,7 +89,7 @@ local stubs = {
     ["optmath"] = { round = function(n) return math.floor(n + 0.5) end },
     ["device"] = {
         screen = { getWidth = function() return W end, getHeight = function() return H end, scaleBySize = function(_, n) return n * 2 end },
-        hasFrontlight = function() return true end,
+        hasFrontlight = function() return has_light end,
         isTouchDevice = function() return true end,
         hasNaturalLight = function() return has_warmth end,
         getPowerDevice = function() return powerd end,
@@ -252,6 +253,7 @@ local function fresh(case)
     tasks, shown, dirty, light_log = {}, {}, {}, {}
     settings = {}
     has_warmth = true
+    has_light = true
     powerd.fl_intensity, powerd.is_fl_on, powerd.fl_warmth = 40, true, 50
     plugin = newPlugin()
 end
@@ -1325,6 +1327,24 @@ do
     check("same back history", xps(book.link.location_stack) == xps(real.link.location_stack), xps(book.link.location_stack) .. " vs " .. xps(real.link.location_stack))
     check("same forward history", xps(book.link.forward_location_stack) == xps(real.link.forward_location_stack), xps(book.link.forward_location_stack) .. " vs " .. xps(real.link.forward_location_stack))
     check("same page", book.current_page == real.current_page, book.current_page)
+end
+
+do
+    fresh("a device without a frontlight, like desktop KOReader")
+    has_light, has_warmth = false, false
+    local items = {}
+    plugin:addToMainMenu(items)
+    local left = items.livelight.sub_item_table[3]
+    check("brightness and warmth are not offered", left.sub_item_table[1].text == "Font size" and #left.sub_item_table == 6, left.sub_item_table[1].text)
+    check("the side edges, brightness and warmth by default, say Off", left.text_func() == "Left edge: Off" and items.livelight.sub_item_table[4].text_func() == "Right edge: Off")
+    down(LEFT, 1000)
+    check("so their swipes go to the gesture manager", slide(LEFT, 700) == false and lift() == false and #light_log == 0)
+    settings.livelight = { left_edge = "font_size" }
+    local book = rollingBook(22)
+    font_events = {}
+    plugin = newPlugin(nil, book)
+    down(LEFT, 1000); slide(LEFT, 1000 - PAN_THRESHOLD - 1); slide(LEFT, 1000 - PAN_THRESHOLD - 1 - FULL / 32 * 2); lift(); advance(0)
+    check("font size still works", table.concat(font_events, ",") == "SetFontSize 24", table.concat(font_events, ","))
 end
 
 print(failures == 0 and "\nALL PASSED" or ("\n" .. failures .. " FAILED"))

@@ -30,6 +30,8 @@ People have reported some delay with the PocketBook Era Lite and Nook GlowLight 
 
 Reports from other devices are welcome.
 
+Devices without a frontlight, desktop KOReader included, get everything but brightness and warmth: font size, line spacing, font weight, word spacing and back/forward. Their side edges start out Off.
+
 Devices without a warmth light get brightness on the left edge only, and the right edge is left alone. You can move brightness to the right edge in the settings.
 
 ## Install or update
