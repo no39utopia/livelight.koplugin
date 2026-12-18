@@ -23,7 +23,7 @@ more, left for less. Any edge can be set to any control.
 
 An edge can also be set to change the font size of the book being read, or
 its line spacing, font weight or word spacing, or to walk back and forward
-through KOReader's location history with a popup beside the finger. A
+through KOReader's location history with a popup at the bottom of the screen. A
 book has to be laid out again for every size, which is far too slow to do on
 every step, so while the finger moves only the box changes: it shows the size
 and, if wanted, a sample of the book's own font at that size. The new size is
@@ -435,8 +435,13 @@ local word_spacing = makeBookControl{
 local TIP_WORDS = 14
 -- Longest a line of the popup may be, in characters, before it is cut short.
 local TIP_LINE_CHARS = 90
--- The popup's distance from the finger, so the finger does not cover it.
-local TIP_OFFSET = 50
+-- The popup's distance from the bottom of the screen (or, on the bottom
+-- edge, from the strip the finger is sliding in).
+local TIP_MARGIN = 10
+-- How much of the screen's width the popup may take, and less when slanted,
+-- so that the turned box still fits.
+local TIP_WIDTH = 0.9
+local TIP_SLANTED_WIDTH = 0.5
 -- Thumbnail widths, as a share of the screen's width.
 local THUMBNAIL_SIZES = { small = 0.2, medium = 0.3, large = 0.42 }
 local THUMBNAIL_BATCH = "livelight"
@@ -675,7 +680,7 @@ local function thumbnailFor(target, level)
             end)
         end)
     end
-    return target.thumbs[key] or nil
+    return target.thumbs[key] or nil, width
 end
 
 local location = {
@@ -709,10 +714,12 @@ local location = {
 }
 
 -- ── Location popup ──────────────────────────────────────────────────────────
--- A box that follows the finger: beside it on the side edges, above or below
--- it on the top and bottom ones, where it can be drawn slanted. Like the level
--- box it never takes input. It covers the page, so moving it means drawing the
--- page again where it was, which the level box never needs.
+-- A box in a fixed place at the bottom of the screen (raised above the bottom
+-- strip when that is where the finger is sliding). The thumbnail goes above
+-- the text on the side edges and to its left on the top and bottom ones, where
+-- the box can also be drawn slanted. Like the level box it never takes input.
+-- It changes size from place to place, so the page is drawn again under
+-- wherever it was.
 
 local LocationTip = WidgetContainer:extend{
     is_tip = true,
@@ -770,33 +777,54 @@ local function rotate(frame, w, h, angle)
     return dst, spans, rw, rh
 end
 
--- Build the popup from what it should say, and place it by the finger.
+-- Build the popup from what it should say, and put it in its place.
 function LocationTip:update(spec)
     local content_key = table.concat(spec.lines, "\n") .. "|" .. tostring(spec.thumb) .. "|" .. tostring(spec.slant)
-    if content_key ~= self.content_key then
-        self.content_key = content_key
-        freeRotated(self)
-        local width_share = (spec.vertical and 0.55) or (spec.slant and 0.45) or 0.7
+        .. "|" .. tostring(spec.vertical) .. "|" .. tostring(spec.edge)
+    if content_key == self.content_key then return end
+    self.content_key = content_key
+    freeRotated(self)
+    do
+        local inner = math.floor(Screen:getWidth() * (spec.slant and TIP_SLANTED_WIDTH or TIP_WIDTH))
+            - 2 * (Size.padding.default + Size.border.window)
+        local thumb, gap = nil, Size.padding.default
+        if spec.thumb then
+            thumb = FrameContainer:new{
+                bordersize = Size.border.thin,
+                margin = 0,
+                padding = 0,
+                ImageWidget:new{
+                    image = spec.thumb,
+                    image_disposable = false,
+                    original_in_nightmode = false,
+                },
+            }
+        end
+        -- Beside a thumbnail, the text has what is left of the width.
+        local text_width = inner
+        if thumb and not spec.vertical then
+            text_width = math.max(inner - (spec.thumb_width or 0) - gap, math.floor(inner / 3))
+        end
         local text = TextBoxWidget:new{
             text = table.concat(spec.lines, "\n"),
             face = Font:getFace("x_smallinfofont"),
-            width = math.floor(Screen:getWidth() * width_share),
+            width = text_width,
         }
         local content = text
-        if spec.thumb then
+        if thumb and spec.vertical then
+            -- Side edges: the page above the text.
             content = VerticalGroup:new{
                 align = "left",
-                FrameContainer:new{
-                    bordersize = Size.border.thin,
-                    margin = 0,
-                    padding = 0,
-                    ImageWidget:new{
-                        image = spec.thumb,
-                        image_disposable = false,
-                        original_in_nightmode = false,
-                    },
-                },
-                VerticalSpan:new{ width = Size.padding.default },
+                thumb,
+                VerticalSpan:new{ width = gap },
+                text,
+            }
+        elseif thumb then
+            -- Top and bottom edges: the page to the left of the text.
+            content = HorizontalGroup:new{
+                align = "center",
+                thumb,
+                HorizontalSpan:new{ width = gap },
                 text,
             }
         end
@@ -818,21 +846,15 @@ function LocationTip:update(spec)
             end
         end
     end
-    -- Beside the finger, on the side away from the edge, and kept on screen.
-    local gap = Screen:scaleBySize(TIP_OFFSET)
-    local fx, fy = spec.finger.x, spec.finger.y
-    local x, y
-    if spec.edge == "left_edge" then
-        x, y = fx + gap, fy - self.h / 2
-    elseif spec.edge == "right_edge" then
-        x, y = fx - gap - self.w, fy - self.h / 2
-    elseif spec.edge == "top_edge" then
-        x, y = fx - self.w / 2, fy + gap
-    else
-        x, y = fx - self.w / 2, fy - gap - self.h
+    -- Centered at the bottom of the screen; on the bottom edge, just above
+    -- the strip the finger is in, so the finger does not cover it.
+    local margin = Screen:scaleBySize(TIP_MARGIN)
+    local bottom = Screen:getHeight()
+    if spec.edge == "bottom_edge" then
+        bottom = math.floor(Screen:getHeight() * (1 - EDGE))
     end
-    x = math.floor(math.max(0, math.min(x, Screen:getWidth() - self.w)))
-    y = math.floor(math.max(0, math.min(y, Screen:getHeight() - self.h)))
+    local x = math.floor(math.max(0, (Screen:getWidth() - self.w) / 2))
+    local y = math.floor(math.max(0, bottom - margin - self.h))
     local old = self.rect
     self.rect = Geom:new{ x = x, y = y, w = self.w, h = self.h }
     local region = old and old:combine(self.rect) or self.rect
@@ -1048,7 +1070,8 @@ local function drawTip()
     local s = settings()
     local target, level = box_spec.target, box_spec.level
     local lines = describe(target, level)
-    local thumb = s.loc_show_thumbnail and thumbnailFor(target, level) or nil
+    local thumb, thumb_width
+    if s.loc_show_thumbnail then thumb, thumb_width = thumbnailFor(target, level) end
     local slant
     if s.loc_slant and not box_spec.vertical then slant = tonumber(s.loc_slant_angle) or 45 end
     if not box then
@@ -1058,10 +1081,10 @@ local function drawTip()
     box:update{
         lines = lines,
         thumb = thumb,
+        thumb_width = thumb_width,
         slant = slant,
         vertical = box_spec.vertical,
         edge = box_spec.edge,
-        finger = box_spec.finger,
     }
 end
 
@@ -1154,7 +1177,6 @@ local function begin(key, control, ui, vertical, pos, edge)
         box_spec.target = target
         box_spec.edge = edge
         box_spec.vertical = vertical
-        box_spec.finger = { x = pos.x, y = pos.y }
     end
     if control.sample and control.show_key and settings()[control.show_key] then
         box_spec.sample_face = control.sample(target)
@@ -1182,14 +1204,6 @@ local function moveTo(pos)
     elseif level < slide.min then
         level = slide.min
         slide.anchor = p - (level - slide.start) * step
-    end
-    if box_spec.finger then
-        -- The popup follows the finger, whether or not the place changes.
-        box_spec.finger = { x = pos.x, y = pos.y }
-        if level == slide.level then
-            drawBoxSoon()
-            return
-        end
     end
     if level == slide.level then return end
     slide.level = level
@@ -1547,7 +1561,7 @@ local function locationMenu()
             toggleItem(_("Reverse direction"), "reverse_location",
                 _("By default, down or left goes back and up or right goes forward. This swaps them, on every edge set to Back/forward.")),
             toggleItem(_("Show popup while sliding"), "show_location_tip",
-                _("A box beside your finger about the place you would go to, changing with every step.")),
+                _("A box at the bottom of the screen about the place you would go to, changing with every step. On the bottom edge it sits just above your finger.")),
             toggleItem(_("Page number"), "loc_show_page", nil, "show_location_tip"),
             toggleItem(_("Chapter"), "loc_show_chapter",
                 _("Where the place is in the table of contents, from the top level down."), "show_location_tip"),
@@ -1556,14 +1570,14 @@ local function locationMenu()
             toggleItem(_("Text at the location"), "loc_show_text",
                 _("The first words there: where the link was, for a place you left by following a link, or else the top of the page."), "show_location_tip"),
             toggleItem(_("Page thumbnail"), "loc_show_thumbnail",
-                _("A small picture of the page, made by KOReader's page browser. The first time a page is shown it may take a moment to appear."), "show_location_tip"),
+                _("A small picture of the page, made by KOReader's page browser: above the text on the side edges, to its left on the top and bottom ones. The first time a page is shown it may take a moment to appear."), "show_location_tip"),
             radioItem(_("Thumbnail size"), "loc_thumbnail_size", {
                 { value = "small", text = _("Small") },
                 { value = "medium", text = _("Medium") },
                 { value = "large", text = _("Large") },
             }, "loc_show_thumbnail"),
             toggleItem(_("Slant on top/bottom edges"), "loc_slant",
-                _("On the top and bottom edges, draw the popup at an angle, rising to the right, so it takes less room beside your finger."), "show_location_tip"),
+                _("On the top and bottom edges, draw the popup at an angle, rising to the right."), "show_location_tip"),
             radioItem(_("Slant angle"), "loc_slant_angle", {
                 { value = 30, text = "30°" },
                 { value = 45, text = "45°" },

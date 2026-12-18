@@ -104,7 +104,7 @@ local stubs = {
     end },
     ["ui/widget/textboxwidget"] = widgetClass(),
     ["ui/widget/imagewidget"] = widgetClass(),
-    ["ui/size"] = { border = { window = 2 }, radius = { window = 7 }, padding = { large = 10 }, span = { horizontal_default = 10 } },
+    ["ui/size"] = { border = { window = 2, thin = 1 }, radius = { window = 7 }, padding = { large = 10, default = 5 }, span = { horizontal_default = 10 } },
     ["ui/widget/horizontalgroup"] = widgetClass(),
     ["ui/widget/container/leftcontainer"] = widgetClass(),
     ["ui/widget/horizontalspan"] = widgetClass(),
@@ -1121,7 +1121,7 @@ do
     down(700, TOP); slide(700 - PAN_THRESHOLD - 1, TOP); slide(700 - PAN_THRESHOLD - 1 - HSTEP, TOP); advance(0.2)
     check("one step left is back 1", tipText():find("^Back 1") ~= nil, tipText())
     local w = tip()
-    check("the popup sits below the finger", w.rect.y > TOP, w.rect and w.rect.y)
+    check("the popup is at the bottom, not by the finger at the top", w.rect.y + w.rect.h == H - 20, w.rect and w.rect.y)
     lift(); advance(0)
     check("lands on page 20", table.concat(restored, ",") == "/p20", table.concat(restored, ","))
 end
@@ -1135,7 +1135,7 @@ do
     down(300, BOTTOM); slide(300 + PAN_THRESHOLD + 1, BOTTOM); slide(300 + PAN_THRESHOLD + 1 + HSTEP, BOTTOM); advance(0.2)
     check("right is back on the bottom edge when reversed", tipText():find("^Back 1") ~= nil, tipText())
     local w = tip()
-    check("the popup sits above the finger", w.rect.y + w.rect.h < BOTTOM, w.rect and w.rect.y)
+    check("the popup sits above the bottom strip", w.rect.y + w.rect.h < H * 7 / 8, w.rect and w.rect.y)
     lift()
 end
 do
@@ -1175,20 +1175,28 @@ do
     check("jumped", #restored == 1)
 end
 do
-    freshHistory("the popup follows the finger and redraws the page under it", { left_edge = "location" },
+    freshHistory("the popup stays put at the bottom of the screen", { left_edge = "location" },
         { { xpointer = "/p35" } }, {}, 130)
     down(LEFT, 500); slide(LEFT, 500 + PAN_THRESHOLD + 1)
-    local y1 = tip().rect.y
+    local r = tip().rect
+    check("centered", math.abs(r.x + r.w / 2 - W / 2) <= 1, r.x)
+    check("at the bottom of the screen, just above its margin", r.y + r.h == H - 20, r.y + r.h)
     dirty = {}
     slide(LEFT, 500 + PAN_THRESHOLD + 1 + 30); advance(0.2)
-    check("same place, but the popup moved with the finger", tip().rect.y > y1 and tipText():find("^Current") ~= nil, tip().rect.y)
-    local all = 0
-    for _, d in ipairs(dirty) do if d.part == "all" then all = all + 1 end end
-    check("the page is drawn again where it was, a few times at most", all >= 1 and all <= 4, all)
+    check("moving the finger within one place draws nothing", #dirty == 0, #dirty)
+    slide(LEFT, 500 + PAN_THRESHOLD + 1 + VSTEP); advance(0.2)
+    check("a new place redraws it, in the same spot", tipText():find("^Back 1") ~= nil and tip().rect.y == r.y and tip().rect.x == r.x, tipText())
     local d = dirty[#dirty]
-    check("over the old and new places together", d.region.y <= y1 and d.region.y + d.region.h >= tip().rect.y + tip().rect.h, d.region.y)
-    check("in the fast mode while there is no picture", d.mode == "fast", d.mode)
-    check("beside the finger, away from the edge", tip().rect.x > LEFT)
+    check("the page is drawn again under it, in case it shrank", d and d.part == "all" and d.region.y <= r.y, d and d.part)
+    check("in the fast mode while there is no picture", d and d.mode == "fast", d and d.mode)
+    lift()
+end
+do
+    freshHistory("on the bottom edge the popup sits above the finger's strip", { bottom_edge = "location" },
+        { { xpointer = "/p35" } }, {}, 130)
+    down(300, BOTTOM); slide(300 + PAN_THRESHOLD + 1, BOTTOM)
+    local r = tip().rect
+    check("its bottom is above the bottom eighth of the screen", r.y + r.h <= H * 7 / 8 - 20 + 1 and r.y + r.h >= H * 7 / 8 - 20 - 1, r.y + r.h)
     lift()
 end
 do
@@ -1207,8 +1215,25 @@ do
     check("the next place asks for its own page", thumb_requests[#thumb_requests].page == 35, thumb_requests[#thumb_requests].page)
     slide(LEFT, 500 + PAN_THRESHOLD + 1); advance(0.2)
     check("coming back reuses the picture already made", #thumb_requests == 2 and tip().content_key:find(tostring(bb), 1, true) ~= nil, #thumb_requests)
+    local content = tip().frame[1]
+    check("on a side edge the thumbnail is above the text", getmetatable(content).__index == stubs["ui/widget/verticalgroup"]
+        and getmetatable(content[1][1]).__index == stubs["ui/widget/imagewidget"], tostring(content))
     lift(); advance(0)
     check("a late picture after the slide does nothing", pcall(thumb_requests[2].cb, { bb = {} }, "livelight", true))
+end
+do
+    freshHistory("thumbnail on the top and bottom edges: to the left of the text", { top_edge = "location", loc_show_thumbnail = true, loc_thumbnail_size = "small" },
+        { { xpointer = "/p35" } }, {}, 130)
+    down(700, TOP); slide(700 + PAN_THRESHOLD + 1, TOP)
+    thumb_requests[1].cb({ bb = { name = "t" } }, "livelight", true)
+    advance(0.2)
+    local content = tip().frame[1]
+    local is_row = getmetatable(content).__index == stubs["ui/widget/horizontalgroup"]
+    check("a row: thumbnail first, then the text", is_row and getmetatable(content[1][1]).__index == stubs["ui/widget/imagewidget"]
+        and getmetatable(content[3]).__index == stubs["ui/widget/textboxwidget"], tostring(content))
+    local inner = math.floor(W * 0.9) - 2 * (5 + 2)
+    check("the text gets the width left beside the thumbnail", content[3].width == inner - math.floor(W * 0.2) - 5, content[3].width)
+    lift()
 end
 do
     freshHistory("slanted popup on the top and bottom edges only", { top_edge = "location", left_edge = "location", loc_slant = true, loc_slant_angle = 45 },
